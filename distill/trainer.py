@@ -22,7 +22,7 @@ from torch.utils.checkpoint import checkpoint
 from .config import Config
 from .losses import kd_chunk
 from .models import body_and_head, load_student, load_teacher, load_tokenizer
-from .teacher_cache import PackedDataset, _split_done, teacher_topk
+from .teacher_cache import PackedDataset, _split_done, teacher_answer_prefix, teacher_topk_aligned
 from .utils import (add_file_log, describe_env, free_memory, gpu_mem, load_json, log,
                     resolve_dtype, save_json, set_seed)
 
@@ -51,9 +51,12 @@ def forward_losses(student, batch: Dict[str, torch.Tensor], cfg: Config,
     x = batch["input_ids"]
     use_kd = tc.alpha > 0 and ("t_ids" in batch or teacher is not None)
 
-    if use_kd and "t_ids" not in batch:                      # online KD
-        t_ids, t_lp, _ = teacher_topk(teacher, x, cfg.cache.top_k, cfg.cache.logits_chunk)
-        t_ids, t_lp = t_ids.long(), t_lp
+    if use_kd and "t_ids" not in batch:                      # online KD, on the teacher's own chat format
+        m = batch["mask"].cpu().numpy() if "mask" in batch else None
+        t_ids, t_lp, _ = teacher_topk_aligned(teacher, x.cpu().numpy(), m, getattr(teacher, "_kd_prefix", []),
+                                              cfg.cache.top_k, cfg.cache.logits_chunk,
+                                              getattr(teacher, "_kd_pad_id", 0))
+        t_ids, t_lp = t_ids.long().to(x.device), t_lp.to(x.device)
     elif use_kd:
         t_ids, t_lp = batch["t_ids"], batch["t_logp"]
     else:
@@ -186,6 +189,8 @@ class Trainer:
         self.teacher = None
         if need_teacher and tc.kd_mode == "online":
             self.teacher = load_teacher(cfg)
+            self.teacher._kd_prefix = teacher_answer_prefix(cfg)
+            self.teacher._kd_pad_id = int(self.meta.get("pad_id", self.meta.get("doc_sep_id", 0)))
         self.model = load_student(cfg, for_training=True)
         self.dev = _device(self.model)
         self.params = [p for p in self.model.parameters() if p.requires_grad]

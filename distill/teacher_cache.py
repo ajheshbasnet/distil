@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -67,7 +67,92 @@ def teacher_topk(model, input_ids: torch.Tensor, k: int, chunk: int,
     return ids_out, lp_out, stats
 
 
-def _manifest(cfg: Config) -> Dict:
+# --------------------------------------------------------------------------- #
+# Teacher and student chat formats
+# --------------------------------------------------------------------------- #
+def teacher_answer_prefix(cfg: Config) -> List[int]:
+    """Tokens the TEACHER's chat template puts at the start of every assistant answer that
+    the STUDENT's template does not.
+
+    The OTel teacher is a Qwen3 hybrid model: in non-thinking mode its answers always start
+    with "<think>\\n\\n</think>\\n\\n". Qwen3-4B-Instruct-2507 has no think block. Fed the
+    student's text, the teacher would predict "<think>" at the first answer token and teach
+    the student to emit it. So the teacher reads these tokens before each answer, and its
+    outputs are mapped back to the student's positions (`_teacher_view`). Empty when the
+    two formats match (hybrid student, raw mode).
+    """
+    if cfg.data.mode != "chat":
+        return []
+    from .chat_data import render_prompt
+    from .models import load_tokenizer, teacher_source
+
+    thinking = cfg.data.chat.thinking == "on"
+    s_tok = load_tokenizer(cfg.model.student_id, cfg.model.student_revision)
+    t_tok = load_tokenizer(*teacher_source(cfg))
+    msgs = [{"role": "user", "content": "What does the AMF do?"}]
+    s, t = render_prompt(s_tok, msgs, thinking), render_prompt(t_tok, msgs, thinking)
+    if s == t:
+        return []
+    if not t.startswith(s):
+        raise ValueError("teacher and student chat templates differ before the answer, not only by an "
+                         f"answer prefix:\nstudent: {s!r}\nteacher: {t!r}")
+    ids = t_tok(t[len(s):], add_special_tokens=False)["input_ids"]
+    log.info("teacher answer prefix (teacher template only): %r -> %d tokens", t[len(s):], len(ids))
+    return ids
+
+
+def _teacher_view(ids: np.ndarray, mask: np.ndarray, prefix: List[int], pad_id: int):
+    """Insert `prefix` before every answer (a run of mask==1) in each row.
+
+    Returns teacher ids [B, Lt], teacher target mask [B, Lt] (0 on inserted tokens and padding)
+    and index [B, L] such that teacher position index[b, j] predicts the same next token as
+    student position j.
+    """
+    B, L = ids.shape
+    k = len(prefix)
+    rows_ids, rows_mask, index = [], [], np.empty((B, L), np.int64)
+    pre = np.asarray(prefix, ids.dtype)
+    for r in range(B):
+        m = mask[r].astype(bool)
+        starts = np.flatnonzero(m & ~np.concatenate([[False], m[:-1]]))
+        pi, pm, prev = [], [], 0
+        for a in starts:
+            pi += [ids[r, prev:a], pre]
+            pm += [mask[r, prev:a], np.zeros(k, mask.dtype)]
+            prev = a
+        pi.append(ids[r, prev:])
+        pm.append(mask[r, prev:])
+        rows_ids.append(np.concatenate(pi))
+        rows_mask.append(np.concatenate(pm))
+        # student j predicts token j+1; every prefix inserted at or before j+1 shifts it by k
+        index[r] = np.arange(L) + k * np.searchsorted(starts, np.arange(L) + 1, side="right")
+    Lt = max(len(x) for x in rows_ids)
+    t_ids = np.full((B, Lt), pad_id, ids.dtype)
+    t_mask = np.zeros((B, Lt), mask.dtype)
+    for r in range(B):                                    # right padding: causal, so harmless
+        t_ids[r, :len(rows_ids[r])] = rows_ids[r]
+        t_mask[r, :len(rows_mask[r])] = rows_mask[r]
+    return t_ids, t_mask, index
+
+
+@torch.no_grad()
+def teacher_topk_aligned(model, ids: np.ndarray, mask: Optional[np.ndarray], prefix: List[int],
+                         k: int, chunk: int, pad_id: int, return_nll: bool = False):
+    """`teacher_topk` on the teacher's own chat format, returned at the student's positions."""
+    dev = next(model.parameters()).device
+    if not prefix or mask is None:
+        x = torch.from_numpy(np.asarray(ids, np.int64)).to(dev)
+        tm = torch.from_numpy(np.asarray(mask)) if mask is not None else None
+        return teacher_topk(model, x, k, chunk, return_nll=return_nll, target_mask=tm)
+    t_ids, t_mask, index = _teacher_view(np.asarray(ids, np.int64), np.asarray(mask), prefix, pad_id)
+    x = torch.from_numpy(t_ids).to(dev)
+    ti, tl, st = teacher_topk(model, x, k, chunk, return_nll=return_nll,
+                              target_mask=torch.from_numpy(t_mask))
+    idx = torch.from_numpy(index).to(ti.device).unsqueeze(-1).expand(-1, -1, k)
+    return ti.gather(1, idx), tl.gather(1, idx), st
+
+
+def _manifest(cfg: Config, prefix: Optional[List[int]] = None) -> Dict:
     from .models import teacher_source
     return {
         "teacher_id": cfg.model.teacher_id,
@@ -76,10 +161,12 @@ def _manifest(cfg: Config) -> Dict:
         "teacher_quant": cfg.to_dict()["model"]["teacher_quant"],
         "top_k": cfg.cache.top_k,
         "data_fingerprint": cfg.data_fingerprint(),
+        "teacher_answer_prefix": list(prefix or []),
     }
 
 
-_MANIFEST_KEYS = ("teacher_id", "teacher_revision", "teacher_quant", "top_k", "data_fingerprint")
+_MANIFEST_KEYS = ("teacher_id", "teacher_revision", "teacher_quant", "top_k", "data_fingerprint",
+                  "teacher_answer_prefix")
 
 
 def _same_settings(old: Dict, new: Dict) -> bool:
@@ -96,7 +183,9 @@ def build_cache(cfg: Config, tracker=None, teacher=None) -> Path:
     out = cfg.cache_dir
     out.mkdir(parents=True, exist_ok=True)
     man_path = out / "manifest.json"
-    man = _manifest(cfg)
+    prefix = teacher_answer_prefix(cfg)
+    pad_id = int(meta.get("pad_id", meta.get("doc_sep_id", 0)))
+    man = _manifest(cfg, prefix)
     old = load_json(man_path)
     if old is not None and not _same_settings(old, man) and not cfg.overwrite:
         raise RuntimeError(f"cache at {out} was made with different settings:\n{old}\nvs\n{man}\n"
@@ -111,7 +200,6 @@ def build_cache(cfg: Config, tracker=None, teacher=None) -> Path:
     own_teacher = teacher is None
     if own_teacher:
         teacher = load_teacher(cfg)
-    dev = next(teacher.parameters()).device
     K, L, bs = cfg.cache.top_k, meta["seq_len"], cfg.cache.batch_size
 
     for split in pending:
@@ -134,16 +222,17 @@ def build_cache(cfg: Config, tracker=None, teacher=None) -> Path:
         t0, tok_done = time.time(), 0
         for b in range(start, N, bs):
             e = min(N, b + bs)
-            x = torch.from_numpy(ids[b:e].astype(np.int64)).to(dev)
-            tm = torch.from_numpy(np.array(tmask[b:e])) if tmask is not None else None
-            ti, tl, st = teacher_topk(teacher, x, K, cfg.cache.logits_chunk, return_nll=True, target_mask=tm)
+            x = ids[b:e].astype(np.int64)
+            tm = np.array(tmask[b:e]) if tmask is not None else None
+            ti, tl, st = teacher_topk_aligned(teacher, x, tm, prefix, K, cfg.cache.logits_chunk, pad_id,
+                                              return_nll=True)
             mm_ids[b:e] = ti.cpu().numpy()
             mm_lp[b:e] = tl.cpu().numpy()
             prog["done"] = e
             prog["nll_sum"] += st["nll_sum"]
             prog["n_tok"] += st["n_tok"]
             prog["nonfinite"] += st["nonfinite_positions"]
-            tok_done += x.numel()
+            tok_done += x.size
             if st["nonfinite_positions"]:
                 log.warning("teacher produced non-finite logits at %d positions (batch %d). "
                             "On T4/fp16 this is overflow: use a bf16 GPU (L4/A100) or "
