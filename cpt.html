@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Distilling OTel-LLM-14B into Qwen3-4B</title>
+    <style>
+        :root {
+            --paper: #f6f4ee;
+            --card: #fffdf8;
+            --ink: #17201c;
+            --mute: #5b645e;
+            --line: #d6d1c2;
+            --sig: #b4400b;
+            --ok: #1f6f54
+        }
+
+        * {
+            box-sizing: border-box
+        }
+
+        body {
+            margin: 0;
+            background: var(--paper);
+            color: var(--ink);
+            font: 16px/1.65 system-ui, -apple-system, "Segoe UI", sans-serif
+        }
+
+        .wrap {
+            max-width: 860px;
+            margin: auto;
+            padding: 0 22px 80px
+        }
+
+        header {
+            padding: 48px 0 22px;
+            border-bottom: 2px solid var(--ink)
+        }
+
+        h1 {
+            font: 700 clamp(28px, 5vw, 42px)/1.15 Georgia, serif;
+            margin: 6px 0 12px
+        }
+
+        h2 {
+            font: 700 23px Georgia, serif;
+            margin: 44px 0 10px;
+            padding-top: 14px;
+            border-top: 1px solid var(--line)
+        }
+
+        h2 .n {
+            color: var(--sig);
+            font-family: ui-monospace, Consolas, monospace;
+            font-size: 15px;
+            margin-right: 8px
+        }
+
+        h3 {
+            font-size: 16px;
+            margin: 22px 0 6px
+        }
+
+        p {
+            margin: 10px 0
+        }
+
+        .tag {
+            font: 12px ui-monospace, Consolas, monospace;
+            color: var(--sig);
+            letter-spacing: .06em
+        }
+
+        .lede {
+            font-size: 18px;
+            color: var(--mute);
+            margin: 0
+        }
+
+        code,
+        pre {
+            font-family: ui-monospace, Menlo, Consolas, monospace
+        }
+
+        code {
+            font-size: .9em;
+            background: #ebe7da;
+            padding: 1px 5px;
+            border-radius: 3px
+        }
+
+        pre {
+            background: #1b241f;
+            color: #e8e6dc;
+            padding: 16px;
+            border-radius: 6px;
+            overflow-x: auto;
+            font-size: 12.5px;
+            line-height: 1.55
+        }
+
+        pre .c {
+            color: #9aa79f
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14.5px;
+            margin: 10px 0
+        }
+
+        th,
+        td {
+            text-align: left;
+            padding: 9px 8px;
+            border-bottom: 1px solid var(--line);
+            vertical-align: top
+        }
+
+        th {
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: .05em;
+            color: var(--mute);
+            border-bottom: 2px solid var(--ink)
+        }
+
+        .scroll {
+            overflow-x: auto
+        }
+
+        .card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 16px 18px;
+            margin: 14px 0
+        }
+
+        .note {
+            border-left: 4px solid var(--sig);
+            background: var(--card);
+            padding: 10px 16px;
+            margin: 16px 0
+        }
+
+        .ok {
+            border-left-color: var(--ok)
+        }
+
+        .two {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px
+        }
+
+        .two .card {
+            margin: 0
+        }
+
+        ol.steps {
+            counter-reset: s;
+            list-style: none;
+            padding: 0;
+            margin: 14px 0
+        }
+
+        ol.steps li {
+            counter-increment: s;
+            position: relative;
+            padding: 12px 14px 12px 52px;
+            border: 1px solid var(--line);
+            background: var(--card);
+            border-radius: 6px;
+            margin: 8px 0
+        }
+
+        ol.steps li::before {
+            content: counter(s);
+            position: absolute;
+            left: 14px;
+            top: 12px;
+            width: 26px;
+            height: 26px;
+            border-radius: 50%;
+            background: var(--ink);
+            color: var(--paper);
+            font: 700 13px/26px ui-monospace, monospace;
+            text-align: center
+        }
+
+        .mix {
+            display: flex;
+            height: 34px;
+            border-radius: 4px;
+            overflow: hidden;
+            margin: 12px 0 6px;
+            font: 600 13px/34px ui-monospace, monospace;
+            color: #fff
+        }
+
+        .mix div {
+            padding-left: 10px;
+            white-space: nowrap
+        }
+
+        .legend {
+            font-size: 13px;
+            color: var(--mute)
+        }
+
+        svg text {
+            font-family: system-ui, "Segoe UI", sans-serif
+        }
+
+        ul {
+            padding-left: 20px
+        }
+
+        li {
+            margin: 4px 0
+        }
+
+        @media(max-width:640px) {
+            .two {
+                grid-template-columns: 1fr
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="wrap">
+
+        <header>
+            <div class="tag">TECHNICAL PLAN · DRAFT · 24 DEC 2026</div>
+            <h1>Distilling OTel-LLM-14B into Qwen3-4B</h1>
+            <p class="lede">Main goal right now: knowledge distillation. Validate the whole pipeline cheaply with
+                low-bit models and a small sample of TCC data, then rent A100/H100 GPUs for the full run.</p>
+        </header>
+
+        <h2><span class="n">01</span>Why distillation</h2>
+        <p>The OTel models were trained on a large telecom corpus (reported as around 400B tokens). Building that corpus
+            and running CPT at that scale ourselves would be expensive. Distillation lets a small Qwen model learn from
+            a teacher that has already absorbed it.</p>
+        <p>The teacher does more than give a right answer per token. It gives a full probability distribution over the
+            vocabulary, which shows which alternatives were close and which were far off. That carries much more signal
+            per token than plain next-token training on raw text, so the student needs fewer tokens to reach the same
+            quality.</p>
+        <p>The setup is two models only: the OTel 14B model is the teacher, the Qwen3-4B model is the student. Nothing
+            sits in between.</p>
+
+        <h2><span class="n">02</span>Teacher and student</h2>
+        <div class="two">
+            <div class="card">
+                <div class="tag">TEACHER</div>
+                <h3 style="margin-top:4px">OTel-LLM-14B-IT</h3>
+                The OTel telecom model (Qwen3 architecture). Used only for inference: it reads our text and returns its token
+                probabilities. It is never trained.
+            </div>
+            <div class="card">
+                <div class="tag">STUDENT</div>
+                <h3 style="margin-top:4px">Qwen3-4B-Base</h3>
+                The model we train and ship. Same Qwen3 family as the teacher, and small enough to serve cheaply on one
+                GPU.
+            </div>
+        </div>
+
+        <div class="note ok">
+            <b>Tokenizer: matches.</b> Both models are Qwen3 and share the same tokenizer and vocabulary (151,936
+            entries in the model config). Teacher and student produce the same tokens for the same text, so we can use
+            logit distillation: the student is trained to match the teacher's full probability distribution at every
+            position. This is the strongest form of distillation.
+        </div>
+
+        <h3>Corrections to earlier notes</h3>
+        <div class="scroll">
+            <table>
+                <tr>
+                    <th>Earlier note</th>
+                    <th>Correct version</th>
+                </tr>
+                <tr>
+                    <td>Teacher is OTel 17B</td>
+                    <td>Teacher is <b>OTel-LLM-14B-IT</b>.</td>
+                </tr>
+                <tr>
+                    <td>Full run on A100 in fp16 or fp8</td>
+                    <td>A100 trains in <b>bf16</b> (preferred over fp16). FP8 needs H100 / H200 or newer.</td>
+                </tr>
+                <tr>
+                    <td>Quantise both models for the pilot</td>
+                    <td>Fine for the teacher. A 4-bit student can only be trained through LoRA adapters, so the pilot
+                        tests the pipeline, not full-weight training.</td>
+                </tr>
+            </table>
+        </div>
+
+        <h2><span class="n">03</span>Data mix</h2>
+        <p>The Qwen2.5-Coder technical report found that continued pre-training on 70% code, 20% general text and 10%
+            math beat training on 100% code. Keeping some general data protects the model's general language and
+            reasoning while it specialises. We apply the same ratio with telecom as the target domain.</p>
+
+        <div class="mix" role="img" aria-label="Data mix: 70% telecom, 20% general text, 10% math">
+            <div style="width:70%;background:#1f6f54">70% telecom (TCC)</div>
+            <div style="width:20%;background:#5b645e">20%</div>
+            <div style="width:10%;background:#b4400b">10%</div>
+        </div>
+        <p class="legend">Telecom: TCC training data · General: web text, Wikipedia, some code · Math: math text and
+            worked problems</p>
+
+        <div class="scroll">
+            <table>
+                <tr>
+                    <th>Slice</th>
+                    <th>Source</th>
+                    <th>Notes</th>
+                </tr>
+                <tr>
+                    <td><b>70% telecom</b></td>
+                    <td>TCC training data</td>
+                    <td>Remove personal data and secrets. Deduplicate. Hold out whole documents for evaluation.</td>
+                </tr>
+                <tr>
+                    <td><b>20% general</b></td>
+                    <td>Open web text / Wikipedia (e.g. FineWeb-Edu)</td>
+                    <td>Limits forgetting of general language.</td>
+                </tr>
+                <tr>
+                    <td><b>10% math</b></td>
+                    <td>Open math corpus (e.g. OpenWebMath)</td>
+                    <td>Keeps numeric and step-by-step reasoning.</td>
+                </tr>
+            </table>
+        </div>
+        <p>All three slices go through the teacher, so the student learns from teacher probabilities on every token. The
+            70:20:10 split is a starting point from a code model; we should test one or two other ratios (for example
+            80:15:5) once the full run is affordable.</p>
+
+        <h2><span class="n">04</span>Pipeline</h2>
+        <svg viewBox="0 0 820 190" width="100%" role="img"
+            aria-label="Pipeline: data mix goes to the frozen teacher, which writes top-k logits to disk; the student trains on the mix with KD loss against those logits, then is evaluated">
+            <defs>
+                <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                    <path d="M0 0L10 5L0 10z" fill="#17201c" />
+                </marker>
+            </defs>
+            <g fill="#fffdf8" stroke="#17201c" stroke-width="1.5">
+                <rect x="10" y="60" width="140" height="64" rx="6" />
+                <rect x="200" y="20" width="160" height="64" rx="6" />
+                <rect x="410" y="20" width="160" height="64" rx="6" />
+                <rect x="410" y="110" width="160" height="64" rx="6" />
+                <rect x="640" y="110" width="170" height="64" rx="6" />
+            </g>
+            <g font-size="14" text-anchor="middle" fill="#17201c">
+                <text x="80" y="88" font-weight="700">Data mix</text><text x="80" y="108" font-size="12"
+                    fill="#5b645e">70 / 20 / 10</text>
+                <text x="280" y="48" font-weight="700">OTel teacher</text><text x="280" y="68" font-size="12"
+                    fill="#5b645e">frozen, inference only</text>
+                <text x="490" y="48" font-weight="700">Top-k logits</text><text x="490" y="68" font-size="12"
+                    fill="#5b645e">cached on disk</text>
+                <text x="490" y="138" font-weight="700">Qwen3-4B student</text><text x="490" y="158" font-size="12"
+                    fill="#5b645e">KD loss + CE loss</text>
+                <text x="725" y="138" font-weight="700">Evaluate</text><text x="725" y="158" font-size="12"
+                    fill="#5b645e">telecom + general</text>
+            </g>
+            <g stroke="#17201c" stroke-width="1.5" fill="none" marker-end="url(#a)">
+                <path d="M150 80H198" />
+                <path d="M360 52H408" />
+                <path d="M490 84V108" />
+                <path d="M150 110Q300 142 408 142" />
+                <path d="M570 142H638" />
+            </g>
+        </svg>
+
+        <ol class="steps">
+            <li><b>Prepare the mix.</b> Clean and tokenize TCC data with the Qwen tokenizer, sample general and math
+                text to 70:20:10, pack into fixed-length sequences.</li>
+            <li><b>Run the teacher once over all sequences.</b> Save the top-k (k ≈ 32–64) token ids and
+                log-probabilities for every position. Doing this offline means the teacher and student never have to sit
+                in GPU memory together, and the cache can be reused across student runs.</li>
+            <li><b>Train the student.</b> Loss per token = α · KL(teacher ‖ student) on the cached top-k, at temperature
+                T, plus (1 − α) · normal cross-entropy on the real next token. Start with α = 0.5, T = 1.0–2.0.</li>
+            <li><b>Evaluate against the untouched Qwen3-4B-Base</b> on held-out TCC documents (perplexity), telecom QA
+                (e.g. TeleQnA, OTel eval sets), and a general benchmark (e.g. MMLU subset) to catch forgetting.</li>
+            <li><b>Then SFT / instruction tuning</b> on telecom QA, optionally with teacher-written answers. This comes
+                after the distilled base is working.</li>
+        </ol>
+
+        <h2><span class="n">05</span>Phase 1: pilot with low-bit models and a small sample</h2>
+        <p>The goal of this phase is not a good model. It is to prove that every step runs end to end without errors
+            before we pay for GPU time.</p>
+
+        <div class="scroll">
+            <table>
+                <tr>
+                    <th>Item</th>
+                    <th>Pilot setting</th>
+                </tr>
+                <tr>
+                    <td>Teacher</td>
+                    <td>OTel-LLM-14B-IT in 4-bit (bitsandbytes NF4), about 9–10 GB of GPU memory. Runs alone first to
+                        build the logit cache, then is unloaded.</td>
+                </tr>
+                <tr>
+                    <td>Student</td>
+                    <td>4-bit base weights + LoRA adapters (QLoRA). Full-weight training is not possible on a 4-bit
+                        model, so the pilot trains adapters only.</td>
+                </tr>
+                <tr>
+                    <td>Data</td>
+                    <td>A few thousand sequences, about 2–5M tokens in the 70:20:10 mix. Sequence length 1024.</td>
+                </tr>
+                <tr>
+                    <td>Hardware</td>
+                    <td>One 16–24 GB GPU (local GPU, Colab T4/L4). On T4 use fp16 compute, since T4 has no bf16.</td>
+                </tr>
+                <tr>
+                    <td>Run length</td>
+                    <td>A few hundred optimiser steps.</td>
+                </tr>
+            </table>
+        </div>
+
+        <h3>Pilot is done when</h3>
+        <ul>
+            <li>A quick check passes: <code>teacher_tok("…") == student_tok("…")</code> on a sample of TCC text.</li>
+            <li>The logit cache is written, reloaded, and lines up with the student's tokens position by position.</li>
+            <li>KD loss and CE loss both go down over training.</li>
+            <li>Held-out TCC perplexity improves over the base model, and general perplexity does not jump.</li>
+            <li>Checkpoints save and reload, and the evaluation script runs on them.</li>
+        </ul>
+
+        <div class="note">
+            <b>What the pilot can't tell us.</b> A 4-bit teacher gives slightly noisier probabilities, and LoRA on a
+            4-bit student learns less than full training. Quality numbers from the pilot are only a sanity check. The
+            point is a working pipeline.
+        </div>
+
+        <h3>Core of the training loss</h3>
+        <pre><span class="c"># teacher_ids, teacher_logp: [batch, seq, k]  (top-k from the cache)</span>
+<span class="c"># student_logits:            [batch, seq, vocab]</span>
+def kd_loss(student_logits, teacher_ids, teacher_logp, labels, T=1.0, alpha=0.5):
+    s_logp = torch.log_softmax(student_logits / T, dim=-1)
+    s_topk = s_logp.gather(-1, teacher_ids)                  <span class="c"># student log-probs on teacher's top-k</span>
+    t_p    = torch.softmax(teacher_logp / T, dim=-1)         <span class="c"># renormalise teacher over top-k</span>
+    kl     = (t_p * (torch.log(t_p + 1e-9) - s_topk)).sum(-1)
+    mask   = labels != -100
+    kd     = (kl * mask).sum() / mask.sum() * T * T
+    ce     = F.cross_entropy(student_logits.flatten(0, 1), labels.flatten(), ignore_index=-100)
+    return alpha * kd + (1 - alpha) * ce</pre>
+
+        <h2><span class="n">06</span>Phase 2: full run on rented GPUs</h2>
+        <p>Once the pilot passes, the same code runs at full scale with only the precision and data size changed.</p>
+
+        <div class="scroll">
+            <table>
+                <tr>
+                    <th>Item</th>
+                    <th>Full-run setting</th>
+                </tr>
+                <tr>
+                    <td>Teacher</td>
+                    <td>OTel-LLM-14B-IT in bf16 (about 28 GB), for the most accurate probabilities. Inference with vLLM
+                        or plain HF in large batches.</td>
+                </tr>
+                <tr>
+                    <td>Student</td>
+                    <td>Full-weight training in bf16 mixed precision (no LoRA). Roughly 60–70 GB for weights, gradients
+                        and Adam states of a 4B model, so one 80 GB A100 with gradient checkpointing, or several GPUs
+                        with FSDP / DeepSpeed ZeRO.</td>
+                </tr>
+                <tr>
+                    <td>Data</td>
+                    <td>Full TCC training data in the 70:20:10 mix.</td>
+                </tr>
+                <tr>
+                    <td>Hardware</td>
+                    <td>A100 80 GB for bf16. FP8 training needs H100 / H200 or newer; A100 has no FP8 support.</td>
+                </tr>
+            </table>
+        </div>
+
+        <div class="note ok">
+            <b>Precision choice.</b> Prefer bf16 over fp16: same memory, but a wider number range, so no loss-scaling
+            problems. Use FP8 only if we rent H100-class GPUs and want the extra speed.
+        </div>
+
+        <h3>Rough rental budget (to fill in)</h3>
+        <p>Two costs: one teacher pass over the full mix to build the logit cache, and the student training run. Both
+            scale with total token count. Once the pilot gives us real tokens-per-second numbers on a known GPU, we can
+            turn the TCC dataset size into GPU-hours and a price.</p>
+
+        <h2><span class="n">07</span>Open questions</h2>
+        <ul>
+            <li>Licence of OTel-LLM-14B-IT for commercial use of a distilled model (Qwen3 base is Apache 2.0; confirm
+                the OTel release terms).</li>
+            <li>Total size of the TCC training data in tokens, which sets the cost of Phase 2.</li>
+            <li>Which telecom evaluation set we treat as the main score.</li>
+        </ul>
+
+    </div>
+</body>
+
+</html>

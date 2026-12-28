@@ -1,0 +1,139 @@
+{
+  "run_name": "pilot",
+  "work_dir": "./work",
+  "seed": 42,
+  "overwrite": false,
+  "model": {
+    "teacher_id": "farbodtavakkoli/OTel-LLM-14B-IT",
+    "student_id": "Qwen/Qwen3-4B-Base",
+    "teacher_local_dir": null,
+    "teacher_revision": null,
+    "student_revision": null,
+    "teacher_quant": {
+      "method": "bnb4",
+      "bits": 4,
+      "bnb_quant_type": "nf4",
+      "double_quant": true,
+      "hqq_group_size": 64,
+      "compute_dtype": "auto"
+    },
+    "student_quant": {
+      "method": "bnb4",
+      "bits": 4,
+      "bnb_quant_type": "nf4",
+      "double_quant": true,
+      "hqq_group_size": 64,
+      "compute_dtype": "auto"
+    },
+    "lora": {
+      "enabled": true,
+      "r": 16,
+      "alpha": 32,
+      "dropout": 0.05,
+      "target_modules": [
+        "q_proj",
+        "k_proj",
+        "v_proj",
+        "o_proj",
+        "gate_proj",
+        "up_proj",
+        "down_proj"
+      ]
+    },
+    "attn_implementation": "sdpa",
+    "full_ft_master_dtype": "fp32",
+    "device_map": "single"
+  },
+  "data": {
+    "sources": [
+      {
+        "name": "telecom",
+        "path": "GSMA/Telco-Common-Corpus",
+        "weight": 0.7,
+        "config": null,
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {}
+      },
+      {
+        "name": "general",
+        "path": "HuggingFaceFW/fineweb-edu",
+        "weight": 0.2,
+        "config": "sample-10BT",
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {}
+      },
+      {
+        "name": "math",
+        "path": "open-web-math/open-web-math",
+        "weight": 0.1,
+        "config": null,
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {}
+      }
+    ],
+    "train_tokens": 500000,
+    "eval_tokens": 65536,
+    "max_docs_per_source": 50000,
+    "seq_len": 1024,
+    "max_doc_tokens": 4096,
+    "min_doc_chars": 200,
+    "doc_sep_token": "<|endoftext|>",
+    "shuffle_buffer": 2000,
+    "streaming": true
+  },
+  "cache": {
+    "top_k": 64,
+    "batch_size": 2,
+    "logits_chunk": 256,
+    "splits": [
+      "train",
+      "eval"
+    ]
+  },
+  "train": {
+    "kd_mode": "offline",
+    "loss_type": "topk_tail",
+    "alpha": 0.5,
+    "temperature": 1.0,
+    "lr": 0.0002,
+    "weight_decay": 0.0,
+    "scheduler": "cosine",
+    "warmup_ratio": 0.03,
+    "optimizer": "paged_adamw_8bit",
+    "adam_betas": [
+      0.9,
+      0.95
+    ],
+    "epochs": 1,
+    "max_steps": 0,
+    "micro_batch_size": 1,
+    "grad_accum": 8,
+    "max_grad_norm": 1.0,
+    "grad_checkpointing": true,
+    "loss_chunk_size": 256,
+    "log_every": 5,
+    "eval_every": 50,
+    "eval_max_batches": 32,
+    "save_every": 100,
+    "save_total_limit": 2,
+    "resume": true
+  },
+  "wandb": {
+    "enabled": false,
+    "project": "otel-distill",
+    "entity": null,
+    "run_name": null,
+    "group": null,
+    "tags": [],
+    "notes": null,
+    "mode": "online",
+    "log_artifacts": false,
+    "log_samples": true
+  }
+}

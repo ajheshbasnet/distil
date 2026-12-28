@@ -1,0 +1,14 @@
+# torch is NOT listed on purpose: Colab and Kaggle ship a CUDA build and pip must not replace it.
+# Locally, install a CUDA build of torch>=2.3 first (https://pytorch.org/get-started/locally/).
+transformers>=4.51.0      # Qwen3 support
+accelerate>=0.34
+peft>=0.13
+bitsandbytes>=0.45        # bnb4 / bnb8 quantization, 8-bit optimizers
+datasets>=3.0             # streaming
+huggingface_hub>=0.25
+safetensors>=0.4
+numpy
+packaging
+wandb>=0.18
+# optional: quantization below 4 bit (1/2/3 bit) with method="hqq"
+# hqq>=0.2
