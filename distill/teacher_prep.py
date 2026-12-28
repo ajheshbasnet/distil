@@ -12,6 +12,7 @@ The step is resumable: shards already converted are skipped.
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import shutil
@@ -81,11 +82,13 @@ def shrink_teacher(repo_id: str, out_dir: str, dtype: str = "bf16",
         sd = _load_shard(src)
         conv = {}
         for k, v in sd.items():
-            v = v.to(target_dtype) if v.is_floating_point() else v
-            conv[k] = v.contiguous().clone()
+            # .to() already makes a new tensor, so no extra copy for float weights (saves ~1 bf16
+            # shard of RAM on 12 GB Colab). Non-float tensors are cloned out of the mmapped file.
+            conv[k] = v.to(target_dtype).contiguous() if v.is_floating_point() else v.contiguous().clone()
             new_map[k] = new_name
             total_bytes += conv[k].numel() * conv[k].element_size()
         del sd
+        gc.collect()
         part = dst.with_suffix(".safetensors.part")
         save_file(conv, str(part), metadata={"format": "pt"})
         os.replace(part, dst)
