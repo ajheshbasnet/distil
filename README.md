@@ -19,8 +19,8 @@ Contents: [Quick start](#quick-start) · [Models](#models) · [Data](#data) ·
 ## Quick start
 
 1. Open `distill.ipynb` in Colab (`REPO_URL` already points to this repo) and choose a GPU runtime.
-2. Optional: add `HF_TOKEN` and `WANDB_API_KEY` as Colab secrets. All models and datasets are
-   public, so the run works without them.
+2. Nothing to set up: all models and datasets are public, and wandb logging is on by default
+   (key in `distill/keys.py`). Graphs appear in the wandb project `otel-distill`.
 3. Set the size in the first knob: `DATA_FRACTION = 0.0001` is a dry run of about 70k trained
    tokens; `1.0` is everything.
 4. **Runtime → Run all.** Each stage resumes after a disconnect: run all again and finished work
@@ -303,7 +303,7 @@ All knobs are in the notebook's **Knobs** cell. The main ones:
 | `LR`, `GRAD_ACCUM`, `EPOCHS`, `MAX_STEPS` | 2e-4, 8, 1, 0 | training |
 | `LOGITS_CHUNK`, `LOSS_CHUNK`, `CACHE_BATCH` | 256, 256, 2 | lower = less GPU memory |
 | `EVAL_EVERY`, `SAVE_EVERY`, `EVAL_MAX_BATCHES` | 25, 50, 32 | eval and checkpoint frequency |
-| `USE_WANDB`, `WANDB_MODE` | off | tracking; `metrics.jsonl` is written either way |
+| `USE_WANDB`, `WANDB_MODE` | on, `online` | wandb project `otel-distill`; `metrics.jsonl` is written either way |
 | `OVERWRITE` | False | True rebuilds data and cache even if they exist |
 
 ---
@@ -320,8 +320,9 @@ chooses paths:
 | local | `./work` | `./work/teacher_bf16` |
 
 - **Secrets:** `HF_TOKEN`, `WANDB_API_KEY` and `GITHUB_TOKEN` (for a private repo) come from
-  environment variables, Colab secrets or Kaggle secrets. Without a wandb key, the run logs
-  offline instead of waiting at a login prompt.
+  environment variables, Colab secrets or Kaggle secrets. If none is set, `WANDB_API_KEY` comes
+  from `distill/keys.py`, so every run logs to wandb with no setup. That file is public in this
+  repo: anyone can read the key, so revoke it on wandb when the repo stops needing it.
 - **Kaggle:** turn on Internet in the notebook settings. With 2×T4, `DEVICE_MAP` becomes
   `"auto"` and a model can be split across both GPUs.
 - **Disk:**
@@ -340,6 +341,7 @@ chooses paths:
 distill/
   config.py         all knobs (dataclasses), TCC slice groups, JSON save/load, dotted overrides
   env.py            platform detection, paths, secrets, disk and GPU checks
+  keys.py           wandb API key used when no secret is set
   models.py         teacher/student loading, quantization (bnb4, bnb8), LoRA
   teacher_prep.py   59 GB fp32 teacher -> 29.5 GB bf16, one shard at a time
   data.py           raw-text streaming and packing, tokenizer check

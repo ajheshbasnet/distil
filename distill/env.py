@@ -80,7 +80,7 @@ def mount_drive() -> bool:
 
 # --------------------------------------------------------------------------- #
 def get_secret(name: str) -> Optional[str]:
-    """Env var first, then Colab secrets, then Kaggle secrets."""
+    """Env var first, then Colab secrets, then Kaggle secrets, then distill/keys.py."""
     v = os.environ.get(name)
     if v:
         return v
@@ -98,7 +98,11 @@ def get_secret(name: str) -> Optional[str]:
             return v
     except Exception:
         pass
-    return None
+    try:
+        from . import keys
+        return getattr(keys, name, None) or None
+    except ImportError:
+        return None
 
 
 def load_secrets(names=("HF_TOKEN", "WANDB_API_KEY")) -> Dict[str, bool]:

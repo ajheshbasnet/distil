@@ -9,6 +9,6 @@ huggingface_hub>=0.25
 safetensors>=0.4
 numpy
 packaging
-wandb>=0.18
+wandb>=0.22.3            # long (86-char) API keys
 # optional: quantization below 4 bit (1/2/3 bit) with method="hqq"
 # hqq>=0.2
