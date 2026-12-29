@@ -117,9 +117,10 @@ def load_student(cfg: Config, for_training: bool = True, adapter_dir: Optional[s
 
     * quantized + LoRA (QLoRA)          -> pilot
     * full precision + LoRA             -> cheap but no quant noise
-    * full precision, full weights      -> phase 2 (fp32 master weights + autocast)
+    * full precision, full weights      -> full run (fp32 master weights + autocast)
 
     `adapter_dir` loads a trained LoRA adapter, `weights_dir` loads full trained weights.
+    For training, `cfg.model.init_from` continues from an earlier run's final adapter / weights.
     """
     mc = cfg.model
     q = mc.student_quant
@@ -128,6 +129,15 @@ def load_student(cfg: Config, for_training: bool = True, adapter_dir: Optional[s
     weight_dtype = None
     if full_ft and for_training:
         weight_dtype = resolve_dtype(mc.full_ft_master_dtype)
+
+    init = mc.init_from if (for_training and adapter_dir is None and weights_dir is None) else None
+    if init and not (Path(init) / ("adapter_config.json" if mc.lora.enabled else "config.json")).exists():
+        raise FileNotFoundError(f"model.init_from={init} has no trained {'adapter' if mc.lora.enabled else 'model'}; "
+                                "finish the earlier phase first")
+    if init:
+        log.info("starting from %s", init)
+        if full_ft:
+            weights_dir = init
 
     src = weights_dir or mc.student_id
     rev = None if weights_dir else mc.student_revision
@@ -138,7 +148,7 @@ def load_student(cfg: Config, for_training: bool = True, adapter_dir: Optional[s
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, adapter_dir, is_trainable=for_training)
     elif for_training and mc.lora.enabled:
-        model = _attach_lora(model, mc.lora, q, cfg.train.grad_checkpointing)
+        model = _attach_lora(model, mc.lora, q, cfg.train.grad_checkpointing, init)
 
     if for_training:
         if cfg.train.grad_checkpointing and not q.is_quantized:
@@ -157,8 +167,8 @@ def load_student(cfg: Config, for_training: bool = True, adapter_dir: Optional[s
     return model
 
 
-def _attach_lora(model, lora: LoraSettings, q: QuantConfig, grad_ckpt: bool):
-    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+def _attach_lora(model, lora: LoraSettings, q: QuantConfig, grad_ckpt: bool, init_dir: Optional[str] = None):
+    from peft import LoraConfig, PeftModel, get_peft_model, prepare_model_for_kbit_training
 
     if q.is_quantized:
         model = prepare_model_for_kbit_training(
@@ -166,6 +176,8 @@ def _attach_lora(model, lora: LoraSettings, q: QuantConfig, grad_ckpt: bool):
             use_gradient_checkpointing=grad_ckpt,
             gradient_checkpointing_kwargs={"use_reentrant": False},
         )
+    if init_dir:
+        return PeftModel.from_pretrained(model, init_dir, is_trainable=True)
     lc = LoraConfig(
         r=lora.r,
         lora_alpha=lora.alpha,

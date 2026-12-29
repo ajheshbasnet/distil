@@ -3,10 +3,12 @@
     shrink_teacher  -> fp32 59 GB teacher -> bf16 safetensors, one shard at a time
     quantize_teacher-> optional: save the quantized teacher (~9-10 GB for 4 bit)
     check_tokenizers-> teacher and student tokenize identically
-    build_data      -> stream a small 70/20/10 sample, pack, hold out eval docs
+    build_data      -> stream a sample of the mix, pack, hold out eval docs
+                       (phase 2: the teacher first writes telecom Q&A from TCC passages)
     teacher_cache   -> teacher top-k log-probs for every position, on disk
     train           -> KD + CE on the student (QLoRA in the pilot)
     evaluate        -> base student vs distilled student (and teacher ppl from the cache)
+    benchmark       -> telecom multiple-choice accuracy (GSMA ot-lite): base, distilled, teacher
     generate        -> side-by-side text samples
 """
 from __future__ import annotations
@@ -20,7 +22,7 @@ from .config import Config
 from .utils import free_memory, load_json, log, save_json, set_seed
 
 STAGES = ["shrink_teacher", "quantize_teacher", "check_tokenizers", "build_data",
-          "teacher_cache", "train", "evaluate", "generate"]
+          "teacher_cache", "train", "evaluate", "benchmark", "generate"]
 
 
 def stage_shrink_teacher(cfg: Config, out_dir: Optional[str] = None, dtype: str = "bf16") -> str:
@@ -136,6 +138,12 @@ def stage_evaluate(cfg: Config, tracker=None, final_dir: Optional[str] = None,
     return results
 
 
+def stage_benchmark(cfg: Config, tracker=None, models: Optional[Dict[str, Optional[str]]] = None,
+                    with_teacher: Optional[bool] = None) -> Dict[str, float]:
+    from .benchmark import run_benchmark
+    return run_benchmark(cfg, tracker, models, with_teacher)
+
+
 # --------------------------------------------------------------------------- #
 DEFAULT_PROMPTS = [                      # raw mode: text continuation
     "In 5G NR, the purpose of the RRC Setup procedure is",
@@ -147,7 +155,7 @@ DEFAULT_CHAT_PROMPTS = [                 # chat mode: questions, rendered with t
     "What is the purpose of the RRC Setup procedure in 5G NR?",
     "Explain the difference between LTE and 5G NR numerology.",
     "What does the near-real-time RIC do in O-RAN?",
-    "A train is 120 m long and passes a pole in 6 s. What is its speed in km/h?",
+    "What is the role of the AMF in the 5G core network?",
 ]
 
 
@@ -209,6 +217,7 @@ def run_stages(cfg: Config, stages: List[str], tracker=None) -> Dict[str, object
         "teacher_cache": lambda: stage_teacher_cache(cfg, tracker),
         "train": lambda: stage_train(cfg, tracker),
         "evaluate": lambda: stage_evaluate(cfg, tracker),
+        "benchmark": lambda: stage_benchmark(cfg, tracker),
         "generate": lambda: stage_generate(cfg, tracker),
     }
     out = {}

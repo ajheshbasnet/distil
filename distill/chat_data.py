@@ -72,10 +72,11 @@ def iter_examples(src: DataSource, cfg: Config) -> Iterator[Dict]:
                       data_files=src.data_files)
     if cfg.data.streaming and cfg.data.shuffle_buffer:
         ds = ds.shuffle(seed=cfg.seed, buffer_size=cfg.data.shuffle_buffer)
+    from .data import keep_row
     rng = random.Random(cfg.seed)
     cc = cfg.data.chat
     for ex in ds:
-        if src.filters and any(ex.get(k) not in set(v) for k, v in src.filters.items()):
+        if not keep_row(src, ex):
             continue
         answer: Optional[str] = None
         if src.kind == "messages":
@@ -120,7 +121,7 @@ def collect_examples(cfg: Config, s_tok) -> List[Dict]:
     weights = cfg.data.normalized_weights()
     rows: List[Dict] = []
     for src in cfg.data.active_sources():
-        if src.kind == "text":
+        if src.kind in {"text", "synth"}:
             continue
         w = weights[src.name]
         n_tr = max(1, round(cc.train_examples * w))
@@ -163,8 +164,30 @@ def collect_examples(cfg: Config, s_tok) -> List[Dict]:
 # --------------------------------------------------------------------------- #
 # 2. teacher answers
 # --------------------------------------------------------------------------- #
-def generate_answers(cfg: Config, rows: List[Dict], tracker=None, teacher=None) -> List[Dict]:
+def stop_token_ids(tok) -> List[int]:
+    return [i for i in {tok.convert_tokens_to_ids(IM_END), tok.convert_tokens_to_ids("<|endoftext|>"),
+                        tok.eos_token_id} if i is not None]
+
+
+def teacher_generate(teacher, t_tok, prompts: List[str], max_new_tokens: int, do_sample: bool,
+                     temperature: float, top_p: float, top_k: int) -> List[Tuple[List[int], bool]]:
+    """One batch of rendered prompts -> (new token ids up to the stop token, truncated)."""
     import torch
+    dev = next(teacher.parameters()).device
+    stop_ids = stop_token_ids(t_tok)
+    enc = t_tok(prompts, return_tensors="pt", padding=True, add_special_tokens=False).to(dev)
+    with torch.no_grad():
+        gen = teacher.generate(**enc, max_new_tokens=max_new_tokens, do_sample=do_sample,
+                               temperature=temperature, top_p=top_p, top_k=top_k,
+                               eos_token_id=stop_ids, pad_token_id=t_tok.pad_token_id, use_cache=True)
+    out = []
+    for ids in gen[:, enc["input_ids"].shape[1]:].cpu().tolist():
+        stop = next((j for j, t in enumerate(ids) if t in stop_ids), None)
+        out.append((ids[:stop] if stop is not None else ids, stop is None))
+    return out
+
+
+def generate_answers(cfg: Config, rows: List[Dict], tracker=None, teacher=None) -> List[Dict]:
     from .models import load_teacher, load_tokenizer, teacher_source
 
     todo = [r for r in rows if r["answer"] is None]
@@ -185,27 +208,15 @@ def generate_answers(cfg: Config, rows: List[Dict], tracker=None, teacher=None) 
         own = teacher is None
         if own:
             teacher = load_teacher(cfg)
-        dev = next(teacher.parameters()).device
-        stop_ids = [i for i in {t_tok.convert_tokens_to_ids(IM_END), t_tok.convert_tokens_to_ids("<|endoftext|>"),
-                                t_tok.eos_token_id} if i is not None]
         prompts = {r["id"]: render_prompt(t_tok, r["messages"], thinking) for r in pending}
         pending.sort(key=lambda r: len(prompts[r["id"]]))            # similar lengths per batch
         t0, n_new = time.time(), 0
         with out_path.open("a", encoding="utf-8") as f:
             for b in range(0, len(pending), g.batch_size):
                 batch = pending[b:b + g.batch_size]
-                enc = t_tok([prompts[r["id"]] for r in batch], return_tensors="pt", padding=True,
-                            add_special_tokens=False).to(dev)
-                with torch.no_grad():
-                    gen = teacher.generate(**enc, max_new_tokens=g.max_new_tokens, do_sample=g.do_sample,
-                                           temperature=g.temperature, top_p=g.top_p, top_k=g.top_k,
-                                           eos_token_id=stop_ids, pad_token_id=t_tok.pad_token_id,
-                                           use_cache=True)
-                new = gen[:, enc["input_ids"].shape[1]:].cpu().tolist()
-                for r, ids in zip(batch, new):
-                    stop = next((j for j, t in enumerate(ids) if t in stop_ids), None)
-                    truncated = stop is None
-                    ids = ids[:stop] if stop is not None else ids
+                new = teacher_generate(teacher, t_tok, [prompts[r["id"]] for r in batch], g.max_new_tokens,
+                                       g.do_sample, g.temperature, g.top_p, g.top_k)
+                for r, (ids, truncated) in zip(batch, new):
                     text = t_tok.decode(ids, skip_special_tokens=False)
                     if thinking:
                         truncated = truncated or "</think>" not in text
@@ -302,6 +313,9 @@ def build_chat_dataset(cfg: Config, tracker=None) -> Path:
     L = cfg.data.seq_len
 
     rows = collect_examples(cfg, s_tok)
+    if any(s.kind == "synth" for s in cfg.data.active_sources()):
+        from .synth_qa import build_synth_examples
+        rows += build_synth_examples(cfg, s_tok, tracker)
     if any(r["answer"] is None for r in rows):
         rows = generate_answers(cfg, rows, tracker)
 

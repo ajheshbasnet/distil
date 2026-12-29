@@ -14,8 +14,9 @@ Eval sequences are made from whole documents that never appear in train.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from typing import Dict, Iterator, List, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
 
@@ -24,24 +25,47 @@ from .utils import load_json, log, save_json
 
 
 # --------------------------------------------------------------------------- #
-def stream_texts(src: DataSource, cfg: Config) -> Iterator[str]:
+_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _number(v) -> Optional[float]:
+    if isinstance(v, (int, float)):
+        return float(v)
+    m = _NUM_RE.search(str(v)) if v is not None else None
+    return float(m.group()) if m else None
+
+
+def keep_row(src: DataSource, ex: Dict) -> bool:
+    if src.filters and any(ex.get(k) not in set(v) for k, v in src.filters.items()):
+        return False
+    for k, lo in (src.min_values or {}).items():
+        x = _number(ex.get(k))
+        if x is None or x < lo:
+            return False
+    return True
+
+
+def stream_rows(src: DataSource, cfg: Config, seed: Optional[int] = None) -> Iterator[Dict]:
     from datasets import load_dataset
 
+    seed = cfg.seed if seed is None else seed
     ds = load_dataset(src.path, src.config, split=src.split, streaming=cfg.data.streaming,
                       data_files=src.data_files)
     if cfg.data.shuffle_buffer and cfg.data.streaming:
-        ds = ds.shuffle(seed=cfg.seed, buffer_size=cfg.data.shuffle_buffer)
+        ds = ds.shuffle(seed=seed, buffer_size=cfg.data.shuffle_buffer)
     elif not cfg.data.streaming:
-        ds = ds.shuffle(seed=cfg.seed)
-
-    min_chars = cfg.data.min_doc_chars
+        ds = ds.shuffle(seed=seed)
     for ex in ds:
-        if src.filters and any(ex.get(k) not in set(v) for k, v in src.filters.items()):
-            continue
+        if keep_row(src, ex):
+            yield ex
+
+
+def stream_texts(src: DataSource, cfg: Config) -> Iterator[str]:
+    min_chars = cfg.data.min_doc_chars
+    for ex in stream_rows(src, cfg):
         text = ex.get(src.text_field)
-        if not text or len(text) < min_chars:
-            continue
-        yield text
+        if text and len(text) >= min_chars:
+            yield text
 
 
 def _tokenize_doc(tok, text: str, max_tokens: int, sep_id: int) -> List[int]:
@@ -74,7 +98,7 @@ def build_source(src: DataSource, tok, cfg: Config, train_budget: int, eval_budg
                     "raise data.eval_tokens", src.name, eval_budget, L)
 
     for text in stream_texts(src, cfg):
-        ids = _tokenize_doc(tok, text, cfg.data.max_doc_tokens, sep_id)
+        ids = _tokenize_doc(tok, text, src.max_doc_tokens or cfg.data.max_doc_tokens, sep_id)
         n_docs += 1
         if len(eval_seqs) < need_eval:          # whole documents go to eval first
             eval_buf.extend(ids)
@@ -213,7 +237,7 @@ def check_tokenizers(cfg: Config, n_samples: int = 20, strict: bool = True) -> D
         texts.append(render_prompt(s_tok, msgs, thinking) +
                      "<think>\nThe AMF handles access.\n</think>\n\nIt manages registration.<|im_end|>\n")
     try:
-        src = next(s for s in cfg.data.active_sources() if s.kind in {"text", "passage"})
+        src = next(s for s in cfg.data.active_sources() if s.kind in {"text", "passage", "synth"})
         it = stream_texts(src, cfg)
         for _ in range(n_samples):
             texts.append(next(it)[:4000])

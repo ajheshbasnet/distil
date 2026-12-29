@@ -2,15 +2,23 @@
 
 The goal is a **4B model with the telecom knowledge of a 14B model**. The 14B teacher,
 `farbodtavakkoli/OTel-LLM-14B-IT`, knows telecom well but is expensive to serve. A
-Qwen3-4B student is trained to match the teacher's next-token probabilities on telecom documents
-(3GPP, IETF, patents), plus some general chat and math so that it keeps its general skills.
+Qwen3-4B student is trained to match the teacher's next-token probabilities, in two phases:
+
+1. **Phase 1, knowledge:** raw telecom documents (3GPP, IETF, patents) from GSMA
+   Telco-Common-Corpus.
+2. **Phase 2, answering:** the teacher reads telecom passages and writes question–answer pairs; the
+   student learns to answer those questions without the passage, starting from its phase-1 adapter.
+
+A telecom multiple-choice benchmark (GSMA ot-lite: TeleQnA, ORAN-Bench, srsRAN-Bench, 6G-Bench)
+then scores the base student, phase 1, phase 2 and the teacher. **All training data is telecom.**
 
 - `distill.ipynb` holds every knob and runs one stage per cell. Open it in Colab and press **Run all**.
 - `distill/` holds the code as plain `.py` files.
 - `run_distill.py` runs the same stages from a terminal.
 
 Contents: [Quick start](#quick-start) · [Models](#models) · [Data](#data) ·
-[Distillation process](#distillation-process) · [Evaluation](#evaluation) ·
+[Distillation process](#distillation-process) · [Phase 2: telecom Q&A](#phase-2-telecom-qa) ·
+[Evaluation](#evaluation) ·
 [Dry run and full run](#dry-run-and-full-run) · [Knobs](#knobs) ·
 [Platforms and disk](#platforms-and-disk) · [Files](#files) · [CLI](#cli)
 
@@ -21,10 +29,10 @@ Contents: [Quick start](#quick-start) · [Models](#models) · [Data](#data) ·
 1. Open `distill.ipynb` in Colab (`REPO_URL` already points to this repo) and choose a GPU runtime.
 2. Nothing to set up: all models and datasets are public, and wandb logging is on by default
    (key in `distill/keys.py`). Graphs appear in the wandb project `otel-distill`.
-3. Set the size in the first knob: `DATA_FRACTION = 0.0001` is a dry run of about 70k trained
-   tokens; `1.0` is everything.
-4. **Runtime → Run all.** Each stage resumes after a disconnect: run all again and finished work
-   is skipped.
+3. Set the size in the first knob: `DATA_FRACTION = 0.0001` is a dry run (about 65k phase-1
+   tokens and about 20 phase-2 Q&A pairs); `1.0` is the full run.
+4. **Runtime → Run all.** This runs phase 1, then phase 2 (`RUN_PHASE2`), then the telecom
+   benchmark. Each stage resumes after a disconnect: run all again and finished work is skipped.
 
 ---
 
@@ -34,8 +42,8 @@ Contents: [Quick start](#quick-start) · [Models](#models) · [Data](#data) ·
 |---|---|---|
 | Teacher | `farbodtavakkoli/OTel-LLM-14B-IT` | Qwen3 14B, telecom fine-tune, hybrid chat template (adds an empty `<think></think>` block before answers). Stored as 13 fp32 `.bin` shards, **59 GB**. |
 | Student (default) | `Qwen/Qwen3-4B-Instruct-2507` | `STUDENT = "instruct"`. Chat model without a thinking mode. |
-| Student (option) | `Qwen/Qwen3-4B` | `STUDENT = "hybrid"`. Chat model with thinking on/off (`THINKING`). |
-| Student (option) | `Qwen/Qwen3-4B-Base` | `STUDENT = "base"`. Pretrained only; uses raw-text data. |
+| Student (option) | `Qwen/Qwen3-4B` | `STUDENT = "hybrid"`. Chat model, used with thinking off. |
+| Student (option) | `Qwen/Qwen3-4B-Base` | `STUDENT = "base"`. Pretrained only; phase 1 only. |
 
 **Why these models can be distilled at the logit level:** logit KD compares the two models'
 predictions for the same token, so both must split text into exactly the same tokens.
@@ -63,111 +71,92 @@ predictions for the same token, so both must split text into exactly the same to
 
 ## Data
 
+**Telecom only.** Every slice comes from GSMA Telco-Common-Corpus (TCC). There is no general
+chat, math or web text in the mix.
+
 ### Sources and mix
 
-| Slice | Weight | Dataset | Columns used | Used as |
+| Phase | Slice | Weight | Columns used | Used as |
 |---|---|---|---|---|
-| `tcc_3gpp` | 0.28 | `GSMA/Telco-Common-Corpus` | `text`, filtered on `collection` | raw text |
-| `tcc_patents` | 0.22 | same | same | raw text |
-| `tcc_ietf` | 0.14 | same | same | raw text |
-| `tcc_other` | 0.06 | same | same | raw text |
-| `general` | 0.25 | `HuggingFaceTB/smoltalk`, config `smol-magpie-ultra` | `messages` | chat |
-| `math` | 0.05 | `openai/gsm8k`, config `main` | `question`, `answer` | chat |
-| `telecom_qa` | off | `farbodtavakkoli/OTel-LLM` (`OTel-LLM-Data.jsonl`) | `prompt`, `completion` | chat |
-| `telecom_docs` | off | `GSMA/Telco-Common-Corpus` | `text` | teacher writes the answer |
+| 1 | `tcc_3gpp` | 0.54 | `text`; filtered on `collection`, `language`, `token_count` | raw text |
+| 1 | `tcc_patents` | 0.17 | same | raw text |
+| 1 | `tcc_ietf` | 0.20 | same | raw text |
+| 1 | `tcc_other` | 0.09 | same | raw text |
+| 2 | `tcc_qa_*` (4 slices) | 0.85 | same, plus `identifier` | teacher-written Q&A, see [Phase 2](#phase-2-telecom-qa) |
+| 2 | `tcc_3gpp`, `tcc_ietf` | 0.15 | same | raw text (replay) |
 
 All other columns are ignored. Everything is **streamed**: nothing is downloaded in full, and
 reading stops once a slice has its share.
 
-### Telecom: Telco-Common-Corpus (TCC), 70%
+### Telco-Common-Corpus (TCC)
 
 TCC has 1.78M documents and 10.0B tokens (9.5 GB of parquet), almost all English. It is split by
-its `collection` column into four slices (`TCC_MIX` in the notebook). The standards and patents
-hold the core telecom knowledge, so they get more than their natural share, and papers, wiki
-and IETF mailing lists get less. Token counts are from the dataset card.
+its `collection` column into four slices (`TCC_MIX` in the notebook). The 3GPP and IETF
+standards hold the core telecom knowledge, so they get more than their natural share. Papers,
+wiki and IETF mailing lists get less, and so do patents: many are only loosely telecom (one
+sample was a Bluetooth lock box) and they are long, so a few documents fill a slice. Token
+counts are from the dataset card.
 
-| Slice | TCC collections | TCC tokens | Natural share of TCC → share of telecom here |
+| Slice | TCC collections | TCC tokens | Natural share of TCC → share here |
 |---|---|---|---|
-| `tcc_3gpp` | `3GPP-TSG` (3GPP TDocs) | 3.55B | 35% → **40%** |
-| `tcc_patents` | `USPTO`, `EPO` | 2.95B | 29% → **31%** |
+| `tcc_3gpp` | `3GPP-TSG` (3GPP TDocs) | 3.55B | 35% → **54%** |
+| `tcc_patents` | `USPTO`, `EPO` | 2.95B | 29% → **17%** |
 | `tcc_ietf` | `IETF-RFCs`, `IETF-Drafts` | 0.42B | 4% → **20%** |
 | `tcc_other` | `IEEE-Access`, `OpenAlex`, `Wikipedia-Telecom`, `Wikidata-Telecom`, `IETF-Mail-Daily`, `IETF-Proceedings` | 3.12B | 31% → **9%** |
 
-- **How TCC is read:** documents are packed as **raw text** into 1024-token sequences, with
-  `<|endoftext|>` between documents. The loss covers every token, and the teacher reads the
-  same text as plain text.
-- **Filters and limits:**
+A TCC row has 14 columns. The ones used: `text` (markdown, clean), `collection` (slice),
+`language` (filter), `token_count` (filter), and in phase 2 `identifier` (e.g. `RFC8202`,
+`C1-072238`, a patent number). Rows are chunks of a document, not always whole documents.
+
+- **How TCC is read in phase 1:** documents are packed as **raw text** into 1024-token
+  sequences, with `<|endoftext|>` between documents. The loss covers every token, and the
+  teacher reads the same text as plain text. No questions or answers are needed: at every token
+  the teacher's prediction carries its telecom knowledge.
+- **Cleaning (filters and limits):**
   - `TCC_FILTERS = {"language": ["English"]}` is added to every TCC slice.
-  - Documents are cut at `MAX_DOC_TOKENS` (4,096), so one long patent can't fill a slice.
+  - `TCC_MIN_TOKENS = 150`: chunks under 150 tokens (`token_count`) are skipped. Those are mostly
+    reference lists and headers.
+  - Documents are cut at `MAX_DOC_TOKENS` (4,096); patents at 2,048 (4th field of `TCC_MIX`),
+    so one long patent can't fill a slice. A median patent is about 7,700 tokens.
+  - `TCC_MIN_YEAR` (off): e.g. `2015` keeps only LTE-Advanced / 5G era documents. It compares the
+    year in the `date` column and drops rows without a date (about 10% of TCC).
 - **Streaming cost:** every TCC parquet file mixes the collections, so each slice streams the
   corpus and keeps only its own rows. The rare `tcc_ietf` reads about 4–30 rows per kept
   document. That costs streaming time, not disk.
 - **Not in TCC:** it holds 3GPP **TDocs** (the working documents of the 3GPP groups). The final
   3GPP TS/TR specifications aren't a separate collection in it.
+- **Chat students:** for `instruct` and `hybrid` the phase-1 TCC text is still raw text (mask
+  all ones, no chat template). The chat template is used only in phase 2.
 
-### General and math chat, 30%
+### How the size is set
 
-Each row becomes one conversation, formatted with the **student's** chat template:
-- **SmolTalk:** the system and user turns before the first assistant turn are the prompt, and
-  that assistant turn is the answer. Later turns are dropped.
-- **GSM8K:** `question` → user, `answer` → assistant (worked steps ending in `#### <number>`).
-- **Loss:** only on the **answer tokens** (plus `<|im_end|>`), through a `*_mask.npy` array.
-- **Packing:** several conversations go into one 1024-token sequence. A conversation is never
-  split.
-- **Skipped rows:** a row is dropped if its prompt is over `MAX_PROMPT_TOKENS` (1,000), its
-  answer is over `MAX_ANSWER_TOKENS` (768), or it doesn't fit in one sequence.
-- **Answers:** with `ANSWER_SOURCE = "dataset"` (default), the teacher scores the dataset's own
-  answers. `"teacher"` makes the teacher write the answers first; it's slower, and needed for
-  `THINKING = "on"`.
-
-These slices are there so the student keeps how to chat and do arithmetic while it learns
-telecom. For that, their size matters less than for RL: distillation gets a full teacher
-distribution at every token, not one reward per answer.
-
-### How the mix is sized
-
-1. `DATA_FRACTION` sets the number of chat conversations:
-   `DATA_FRACTION × all rows`, split across the chat slices by weight.
-   Eval gets 10% as many, capped at 2,000 (`CHAT_EVAL_EXAMPLES`).
-2. After the chat slices are built, each TCC slice gets a **token budget**:
-   chat answer tokens × slice weight / 0.30. So telecom is always 70% of the trained tokens.
-3. Within the chat slices the weights count **conversations, not tokens**. GSM8K answers are
-   short (about 123 tokens, against about 353 for SmolTalk), so math comes out at about 2% of
-   tokens. At full scale GSM8K runs out (7,473 problems), so math falls to about 0.2% and general
-   chat takes the rest. Telecom stays at 70%.
+- **Phase 1:** `TRAIN_TOKENS = DATA_FRACTION × FULL_TRAIN_TOKENS` (330M; at least 65,536), split
+  across the four slices by weight. `EVAL_TOKENS` is 2% of that (32,768 to 2M), whole documents
+  that never appear in train.
+- **Phase 2:** `P2_TRAIN_EXAMPLES = DATA_FRACTION × P2_FULL_EXAMPLES` (52,000; at least 24)
+  conversations, eval 10% of that (8 to 2,000). The replay slices get a token budget of Q&A
+  answer tokens × weight / 0.85.
 
 The data folder name is a hash of every data setting. Changing the mix, filters or student
 starts a fresh build; it never reuses stale data.
 
 ### Data size
 
-"Trained tokens" are the tokens the loss covers: every TCC token, and only the answers in chat
-data. Settings: student Instruct-2507, `SEQ_LEN` 1024.
+"Trained tokens" are the tokens the loss covers: every raw TCC token, and only the answers in
+phase-2 Q&A. Settings: student Instruct-2507, `SEQ_LEN` 1024. Estimates from the budgets; stage 2
+prints the real numbers for each run.
 
-**Dry run, `DATA_FRACTION = 0.0001`** (from test builds, 29 Dec 2026):
+**Phase 1:**
 
-| Slice | Train | Trained tokens | Share |
-|---|---|---|---|
-| tcc_3gpp | 11 docs, 19 seqs | 19,456 | ~28% |
-| tcc_patents | 5 docs, 15 seqs | 15,360 | ~22% |
-| tcc_ietf | ~9 seqs (budget 10,017) | ~9,200 | ~14% |
-| tcc_other | ~4 seqs (budget 4,293) | ~4,100 | ~6% |
-| general | ~55 conversations, ~25 seqs | ~17–20k | ~25% |
-| math | 11 conversations, 3 seqs | ~1,300 | ~2% |
-| **total** | **~75 seqs** | **~70k** | |
+| Slice | Share | Dry run (`DATA_FRACTION` 0.0001) | 0.1 | 1.0 |
+|---|---|---|---|---|
+| `tcc_3gpp` | 54% | ~35k tokens, 34 seqs | ~18M | ~178M |
+| `tcc_patents` | 17% | ~11k, 10 seqs | ~5.6M | ~56M |
+| `tcc_ietf` | 20% | ~13k, 12 seqs | ~6.6M | ~66M |
+| `tcc_other` | 9% | ~6k, 5 seqs | ~3.0M | ~30M |
+| **total** | | **~65k, 61 seqs** | **~33M** | **~330M (~240k TCC docs, ~3% of TCC)** |
 
-The exact numbers move a little from run to run with the shuffle. Stage 2 prints them for each
-run.
-
-**Full run, `DATA_FRACTION = 1.0`** (estimate: all of GSM8K and 3,000 SmolTalk rows measured
-with the student tokenizer):
-
-| Slice | Train | Trained tokens | Share |
-|---|---|---|---|
-| telecom (4 `tcc_*` slices) | ~300k TCC docs, ~3% of TCC | ~331M | 70% |
-| general | all of SmolTalk magpie-ultra, ~399k conversations | ~141M | ~29.8% |
-| math | all of GSM8K, ~7.4k problems | ~0.9M | ~0.2% |
-| **total** | **~507k seqs, ~519M sequence tokens** | **~473M** | |
+**Phase 2:** see [Phase 2](#phase-2-telecom-qa).
 
 ---
 
@@ -196,6 +185,8 @@ all of the probability; stage 3 prints the coverage as `topk_mass_mean`.
 | 4 | `train` | Train the student on the cached teacher outputs (see below). Checkpoints and resume. |
 | 5 | `evaluate` | Base student vs distilled student on the held-out eval set (see [Evaluation](#evaluation)). |
 | 6 | `generate` | Answer the same prompts with the base and distilled student, side by side. |
+| P2 | phase 2 | Stages 2–6 again with the phase-2 mix, starting from the phase-1 adapter (see [Phase 2](#phase-2-telecom-qa)). |
+| B | `benchmark` | Telecom multiple choice for base, phase 1, phase 2 and the teacher (see [Evaluation](#evaluation)). |
 
 ### The loss
 
@@ -213,8 +204,8 @@ loss = ALPHA × KD + (1 − ALPHA) × CE          ALPHA = 0.5, TEMPERATURE = 1.0
   - `topk_renorm`: both distributions renormalized over the top 64; works with any T.
   - `topk_fullnorm`: the student normalized over the full vocabulary (the version from `cpt.html`).
 - **CE:** the normal next-token loss on the real text.
-- **Which tokens count:** TCC sequences count every token. Chat sequences count only the answer
-  tokens.
+- **Which tokens count:** raw TCC sequences count every token. Phase-2 Q&A conversations count
+  only the answer tokens.
 - **Other settings:**
   - `ALPHA = 0` gives a plain CE baseline with no teacher.
   - `KD_MODE = "online"` skips the cache, but then both models have to fit in GPU memory together.
@@ -232,6 +223,71 @@ loss = ALPHA × KD + (1 − ALPHA) × CE          ALPHA = 0.5, TEMPERATURE = 1.0
 
 ---
 
+## Phase 2: telecom Q&A
+
+Phase 1 teaches the student telecom **knowledge**: it reads raw TCC documents and copies the
+teacher's predictions at every token. It never practices **answering** telecom questions,
+because TCC has no questions in it. Phase 2 adds that. It is the standard recipe for a domain
+model: domain reading first, then question-and-answer tuning.
+
+**How the Q&A are made** (`distill/synth_qa.py`, inside stage 2 of phase 2; resumable):
+1. **Passages:** each `tcc_qa_*` slice streams TCC with the same cleaning as phase 1 and cuts
+   one random window of 700 tokens (`SYNTH["passage_tokens"]`) from each document. Saved to
+   `synth_passages.jsonl`. Eval passages are separate from train passages, and the stream uses
+   its own shuffle seed (`seed + 1`), so the Q&A come from other documents than phase 1 read.
+2. **Teacher writes Q&A:** the teacher gets the passage, its collection and identifier, and a
+   prompt (`distill/config.py: SYNTH_PROMPT`) asking for 3 question–answer pairs. The questions
+   have to make sense without the passage (name the protocol, spec, entity), the answers have to
+   be correct according to the passage and 1–5 sentences long, and boilerplate is skipped
+   (`NONE` if the passage has no technical content). Output goes to `synth_raw.jsonl`.
+3. **Filtering:** pairs that refer to "the text / the excerpt / this document", very short
+   pairs, questions without a `?`, duplicates, and a pair cut off by `max_new_tokens` are
+   dropped (only the cut-off one; complete pairs before it are kept).
+4. **Training format:** each pair becomes a plain conversation, user: question → assistant:
+   answer, in the student's chat template. **The student never sees the passage**, so the
+   answer has to come from its weights. The teacher cache then scores the same conversation, so
+   the student copies the teacher's own (closed-book) distribution on the answer, plus CE on the
+   passage-grounded answer text.
+
+**Phase-2 mix** (`P2_QA_MIX`, `P2_REPLAY`; telecom only. Q&A weights count conversations,
+replay weights count tokens):
+
+| Slice | Weight | What |
+|---|---|---|
+| `tcc_qa_3gpp` | 0.45 | Q&A from 3GPP TDocs |
+| `tcc_qa_ietf` | 0.25 | Q&A from IETF RFCs and drafts |
+| `tcc_qa_patents` | 0.08 | Q&A from patents (cut at 2,048 tokens) |
+| `tcc_qa_other` | 0.07 | Q&A from IEEE Access, OpenAlex, Wikipedia-Telecom, IETF proceedings |
+| `tcc_3gpp`, `tcc_ietf` | 0.08, 0.07 | raw TCC text, so phase-1 knowledge isn't lost |
+
+The student's chat skills come from the instruct model itself; no general chat data is mixed in.
+Phase 2's Q&A are in chat format, which keeps the student answering like an assistant. The
+trade-off: non-telecom skills (general chat, math) aren't protected and may drift a little.
+
+**Training:** `model.init_from` points to the phase-1 adapter (`runs/<run>/final`); training
+continues that adapter with `LR / 2` (`P2_LR`) for `P2_EPOCHS` = 1. The run is `<run>-p2`, with
+its own data folder, cache and wandb run (same `WANDB_GROUP`, tags `phase1` / `phase2`). Stage 5
+compares the untouched student with the phase-2 result on phase-2 eval data.
+
+**Size and cost:**
+
+| | Dry run (`DATA_FRACTION` 0.0001) | `DATA_FRACTION` 0.1 | `DATA_FRACTION` 1.0 |
+|---|---|---|---|
+| Conversations (`P2_TRAIN_EXAMPLES`) | 24 | 5,200 | 52,000 |
+| Telecom Q&A pairs (train) | ~21 | ~4,400 | ~44,000 |
+| Passages the teacher reads | ~16 | ~2,200 | ~22,000 |
+| Teacher-generated tokens | ~8k | ~1M | ~11M |
+| Trained tokens (answers + raw replay) | ~3k | ~0.6M | ~6M |
+
+Generation is the slow part: the teacher writes text instead of only reading it, with
+Hugging Face `generate` (no vLLM). The log prints `new tok/s`; expect roughly 100–500 tok/s on
+an A100 at batch 8 (bnb4 is the slower end). So `DATA_FRACTION = 1.0` takes about 6–30 h of
+generation on one A100, and 0.1 takes about 1–3 h. On a T4 keep phase 2 at the dry-run size.
+
+**Turning it off:** `RUN_PHASE2 = False`. Phase 2 also skips itself for `STUDENT = "base"`.
+
+---
+
 ## Evaluation
 
 Stage 5 runs the untouched student (**base**) and the trained student (**distilled**) on the
@@ -245,14 +301,38 @@ held-out eval set, slice by slice:
 | `kd` | how far the student's distribution is from the teacher's | lower |
 | teacher ppl | the teacher's own perplexity, roughly the best the student can reach | — |
 
-- **Rows:** there is one row per slice (`tcc_3gpp`, ..., `general`, `math`), plus **`telecom`**
-  (all four TCC slices combined) and `all`.
+- **Rows:** there is one row per slice (`tcc_3gpp`, ..., in phase 2 also `tcc_qa_*`), plus
+  **`telecom`** (all `tcc_*` slices combined) and `all`.
 - **During training:** the eval log shows `all_*` and `telecom_*` every `EVAL_EVERY` steps.
-- **What to check:** telecom perplexity and agreement should improve a lot, and `general` and
-  `math` should stay close to base. If they get worse, the student is forgetting: move some
-  weight from TCC to `general`.
+- **What to check:** telecom perplexity and agreement should improve a lot over base.
 - **Limits:** perplexity measures how well the model predicts the text, not whether its answers
-  are correct. A telecom QA accuracy test is the next step to show real gains.
+  are correct. That's what the benchmark below is for.
+
+### Telecom benchmark (stage `benchmark`)
+
+Multiple-choice questions from **GSMA Open-Telco `GSMA/ot-lite`** (public, no sign-up):
+
+| Task | Questions | About |
+|---|---|---|
+| `teleqna` | 1,000 | TeleQnA: standards, research and lexicon questions across telecom |
+| `oranbench` | 150 | O-RAN specifications |
+| `srsranbench` | 150 | the srsRAN open-source 4G/5G code base |
+| `sixg_bench` | 150 | 6G network-slicing decisions |
+
+- **How it scores:** each question goes into the model's chat template with numbered options
+  and "Answer with the number of the correct option only." The prediction is the option number
+  with the highest next-token probability. No text is generated, so nothing has to be parsed.
+- **Shuffled options:** the options are shuffled with a fixed seed, the same for every model.
+  srsRAN-Bench has 83% of its answers at option 1 in the original order, so a model that always
+  says "1" would look good otherwise. Numbers are therefore not directly comparable with the
+  GSMA leaderboard.
+- **Models scored:** `base` (the untouched student), `phase1`, `phase2` and the `teacher`
+  (`BENCH_TEACHER`, the upper bound). Results go to `runs/<run>/bench_results.json`, the log and
+  the wandb table `final/telecom_benchmark`.
+- **Size:** `BENCH_LIMIT = 25` questions per task in the dry run (just to prove the stage works;
+  that's noise), all 1,450 otherwise. Chance level is 20–25%.
+- **What to check:** `phase1` > `base` shows the knowledge transfer. `phase2` > `phase1` shows
+  the student uses that knowledge to answer. The gap to `teacher` is what's left.
 
 ---
 
@@ -260,26 +340,28 @@ held-out eval set, slice by slice:
 
 | | Dry run (now) | Full run (later) |
 |---|---|---|
-| `DATA_FRACTION` | 0.0001 (~70k trained tokens) | 0.1 first (~68M), then up to 1.0 (~473M) |
+| `DATA_FRACTION` | 0.0001 (~65k phase-1 tokens) | 0.1 first (~33M), then up to 1.0 (~330M) |
 | `QUANT_METHOD` | `bnb4`, LoRA | `none`, full weights or LoRA |
 | GPU | any Colab GPU (T4 works, in fp32) | A100 / H100 |
+| Phase 2 | ~21 Q&A pairs | 0.1 first (~4.4k pairs), then 1.0 (~44k) |
 | Goal | every stage runs without errors | a good telecom model |
 
-**Cost of the full run (`DATA_FRACTION = 1.0`), rough:**
+**Cost of phase 1 at `DATA_FRACTION = 1.0`, rough:**
 
 | | Estimate |
 |---|---|
-| Compute (teacher forward + student training) | ~2.7×10¹⁹ FLOPs |
-| Time | ~60–70 h on 1× A100, ~30–35 h on 1× H100 |
-| Teacher cache | sequence tokens × `TOP_K` × 6 bytes: ~200 GB at `TOP_K` 64, ~100 GB at 32 |
-| Steps | ~507k sequences / 8 ≈ 63k optimizer steps for one epoch |
+| Compute (teacher forward + student training) | ~1.9×10¹⁹ FLOPs |
+| Time | ~42–50 h on 1× A100, ~21–25 h on 1× H100 |
+| Teacher cache | sequence tokens × `TOP_K` × 6 bytes: ~127 GB at `TOP_K` 64, ~64 GB at 32 |
+| Steps | ~322k sequences / 8 ≈ 40k optimizer steps for one epoch |
 
-These are estimates from FLOP counts. The real speed shows as `tok/s` in the training log.
-Start with `DATA_FRACTION = 0.1` (~28 GB cache, ~10 h on an A100), and scale up only if telecom
-is still clearly improving at the end.
+Phase 2 adds its generation time (see [Phase 2](#phase-2-telecom-qa)); its cache and training are
+small. These are estimates from FLOP counts. The real speed shows as `tok/s` in the training log.
+Start with `DATA_FRACTION = 0.1` (~13 GB cache, ~4–5 h of phase 1 on an A100, plus ~1–3 h of
+phase-2 generation), and scale up only if the benchmark is still clearly improving.
 
-The dry run on Colab ran stages 0–6 end to end on 28 Dec 2026 (bnb4, bf16 GPU), with the
-telecom slice from OTel-LLM. The TCC slices were added after that.
+The dry run on Colab ran stages 0–6 end to end on 28 Dec 2026 (bnb4, bf16 GPU), with an older
+mix. The telecom-only TCC mix, phase 2 and the benchmark were added after that.
 
 ---
 
@@ -292,10 +374,16 @@ All knobs are in the notebook's **Knobs** cell. The main ones:
 | `DATA_FRACTION` | 0.0001 | how much data; the main size and cost knob |
 | `STUDENT` | `"instruct"` | `instruct` / `hybrid` / `base` (see [Models](#models)) |
 | `QUANT_METHOD` | `"bnb4"` | `bnb4` / `bnb8` / `none` |
-| `TCC_MIX` | 0.28 / 0.22 / 0.14 / 0.06 | per TCC slice: on/off, weight, collections |
+| `FULL_TRAIN_TOKENS` | 330M | phase-1 trained tokens at `DATA_FRACTION = 1.0` |
+| `TCC_MIX` | 0.54 / 0.17 / 0.20 / 0.09 | per TCC slice: on/off, weight, collections, max tokens per document |
 | `TCC_FILTERS` | English only | extra row filter for every TCC slice |
-| `MIX_CHAT` | general 0.25, math 0.05 | chat slices (dataset, columns, weight) |
-| `MIX_RAW`, `TRAIN_TOKENS` | fineweb-edu 0.20, open-web-math 0.10, 0.5M tokens | general and math slices when `STUDENT = "base"` |
+| `TCC_MIN_TOKENS`, `TCC_MIN_YEAR` | 150, off | skip tiny chunks; keep documents from this year on |
+| `RUN_PHASE2` | True | phase 2 (telecom Q&A) after phase 1 |
+| `P2_FULL_EXAMPLES` | 52,000 | phase-2 Q&A conversations at `DATA_FRACTION = 1.0` |
+| `P2_QA_MIX`, `P2_REPLAY` | see [Phase 2](#phase-2-telecom-qa) | phase-2 mix |
+| `SYNTH` | 3 pairs / 700-token passage | Q&A generation: pairs per passage, passage size, sampling |
+| `P2_LR`, `P2_EPOCHS` | `LR / 2`, 1 | phase-2 training |
+| `BENCH_TASKS`, `BENCH_LIMIT`, `BENCH_TEACHER` | 4 tasks, 25 in dry run, on | telecom benchmark |
 | `SEQ_LEN` | 1024 | tokens per sequence |
 | `TOP_K` | 64 | teacher tokens kept per position; cache = tokens × K × 6 bytes |
 | `KD_MODE` | `"offline"` | `offline` (cache) or `online` (both models on the GPU) |
@@ -346,10 +434,12 @@ distill/
   teacher_prep.py   59 GB fp32 teacher -> 29.5 GB bf16, one shard at a time
   data.py           raw-text streaming and packing, tokenizer check
   chat_data.py      chat conversations (student template, answer-only mask) + raw-text TCC slices
+  synth_qa.py       phase 2: teacher writes telecom Q&A from TCC passages (resumable)
+  benchmark.py      telecom multiple-choice benchmark (GSMA ot-lite)
   teacher_cache.py  teacher top-k cache (resumable), teacher/student format alignment, dataset class
   losses.py         topk_tail / topk_renorm / topk_fullnorm KD + CE
   trainer.py        training loop, per-slice eval, checkpoints, resume
-  pipeline.py       the stages: shrink, quantize, check, build_data, cache, train, evaluate, generate
+  pipeline.py       the stages: shrink, quantize, check, build_data, cache, train, evaluate, benchmark, generate
   tracking.py       wandb on/off (+ local metrics.jsonl either way)
   utils.py          logging, JSON, memory helpers
 distill.ipynb       knobs + one cell per stage
@@ -371,3 +461,5 @@ python run_distill.py --config configs/pilot.json --stages build_data,teacher_ca
 
 `configs/pilot.json` holds the library defaults (base student, raw mode). For the notebook's
 setup, set `data.mode`, `data.sources` and `model.student_id` there, or with `--set`.
+For phase 2 from the CLI, use a config whose `data.sources` is `distill.config.phase2_sources()`
+and set `model.init_from` to the phase-1 `final` folder.

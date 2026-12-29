@@ -9,6 +9,7 @@
     "teacher_local_dir": null,
     "teacher_revision": null,
     "student_revision": null,
+    "init_from": null,
     "teacher_quant": {
       "method": "bnb4",
       "bits": 4,
@@ -50,7 +51,7 @@
       {
         "name": "tcc_3gpp",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.28,
+        "weight": 0.54,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -58,8 +59,15 @@
         "filters": {
           "collection": [
             "3GPP-TSG"
+          ],
+          "language": [
+            "English"
           ]
         },
+        "min_values": {
+          "token_count": 150
+        },
+        "max_doc_tokens": null,
         "kind": "text",
         "prompt_field": "prompt",
         "answer_field": "completion",
@@ -71,7 +79,7 @@
       {
         "name": "tcc_patents",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.22,
+        "weight": 0.17,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -80,8 +88,15 @@
           "collection": [
             "USPTO",
             "EPO"
+          ],
+          "language": [
+            "English"
           ]
         },
+        "min_values": {
+          "token_count": 150
+        },
+        "max_doc_tokens": 2048,
         "kind": "text",
         "prompt_field": "prompt",
         "answer_field": "completion",
@@ -93,7 +108,7 @@
       {
         "name": "tcc_ietf",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.14,
+        "weight": 0.2,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -102,8 +117,15 @@
           "collection": [
             "IETF-RFCs",
             "IETF-Drafts"
+          ],
+          "language": [
+            "English"
           ]
         },
+        "min_values": {
+          "token_count": 150
+        },
+        "max_doc_tokens": null,
         "kind": "text",
         "prompt_field": "prompt",
         "answer_field": "completion",
@@ -115,7 +137,7 @@
       {
         "name": "tcc_other",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.06,
+        "weight": 0.09,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -128,42 +150,15 @@
             "Wikidata-Telecom",
             "IETF-Mail-Daily",
             "IETF-Proceedings"
+          ],
+          "language": [
+            "English"
           ]
         },
-        "kind": "text",
-        "prompt_field": "prompt",
-        "answer_field": "completion",
-        "messages_field": "messages",
-        "answer_source": "dataset",
-        "system_prompt": null,
-        "data_files": null
-      },
-      {
-        "name": "general",
-        "path": "HuggingFaceFW/fineweb-edu",
-        "weight": 0.2,
-        "config": "sample-10BT",
-        "split": "train",
-        "text_field": "text",
-        "enabled": true,
-        "filters": {},
-        "kind": "text",
-        "prompt_field": "prompt",
-        "answer_field": "completion",
-        "messages_field": "messages",
-        "answer_source": "dataset",
-        "system_prompt": null,
-        "data_files": null
-      },
-      {
-        "name": "math",
-        "path": "open-web-math/open-web-math",
-        "weight": 0.1,
-        "config": null,
-        "split": "train",
-        "text_field": "text",
-        "enabled": true,
-        "filters": {},
+        "min_values": {
+          "token_count": 150
+        },
+        "max_doc_tokens": null,
         "kind": "text",
         "prompt_field": "prompt",
         "answer_field": "completion",
@@ -189,6 +184,18 @@
         "top_p": 0.8,
         "top_k": 20,
         "drop_truncated": true
+      },
+      "synth": {
+        "qa_per_passage": 3,
+        "passage_tokens": 700,
+        "min_passage_tokens": 150,
+        "oversample": 1.5,
+        "batch_size": 8,
+        "max_new_tokens": 768,
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "prompt": "You are building a question-answer training set for telecom engineers.\n\nBelow is an excerpt from a telecommunications document ({collection}, {identifier}).\n\n<excerpt>\n{passage}\n</excerpt>\n\nWrite {n} question-answer pairs about the technical knowledge in this excerpt.\nRules:\n- Each question must make sense on its own, without the excerpt: name the protocol, specification, procedure, network entity or parameter it is about. Never write \"the excerpt\", \"the text\", \"this document\", \"the passage\" or \"the author\".\n- Each answer must be correct according to the excerpt, complete, and 1 to 5 sentences long. Explain, do not just quote.\n- Ask about technical facts: procedures, message flows, parameters, values, definitions, reasons. Skip references, meeting logistics, change-request bookkeeping and legal text.\n- If the excerpt has no technical content, write only: NONE\n\nFormat exactly:\nQ1: ...\nA1: ...\nQ2: ...\nA2: ..."
       },
       "passage_prompts": [
         "Read the following excerpt from a telecommunications document and explain its main technical points clearly.\n\n{passage}",
@@ -242,6 +249,18 @@
     "save_every": 100,
     "save_total_limit": 2,
     "resume": true
+  },
+  "bench": {
+    "path": "GSMA/ot-lite",
+    "tasks": [
+      "teleqna",
+      "oranbench",
+      "srsranbench",
+      "sixg_bench"
+    ],
+    "limit": 0,
+    "batch_size": 8,
+    "teacher": true
   },
   "wandb": {
     "enabled": false,
