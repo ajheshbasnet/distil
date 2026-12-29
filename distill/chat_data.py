@@ -5,8 +5,6 @@ Steps (all resumable, files in cfg.data_dir):
     2. generate  teacher answers where answer_source="teacher" -> answers.jsonl
     3. render    with the STUDENT's chat template; loss mask = assistant answer only
     4. pack      several conversations per sequence, never split one; pad the rest
-    5. text      raw-text slices (kind="text", e.g. TCC): documents packed as in raw mode,
-                 loss on every token, sized so the slice keeps its weight in target tokens
 
 Thinking:
     off: the student prompt ends with the template's generation prompt. For a hybrid
@@ -122,7 +120,7 @@ def collect_examples(cfg: Config, s_tok) -> List[Dict]:
     weights = cfg.data.normalized_weights()
     rows: List[Dict] = []
     for src in cfg.data.active_sources():
-        if src.kind == "text":                   # raw-text slices are built in build_chat_dataset
+        if src.kind == "text":
             continue
         w = weights[src.name]
         n_tr = max(1, round(cc.train_examples * w))
@@ -334,8 +332,7 @@ def build_chat_dataset(cfg: Config, tracker=None) -> Path:
         per_source[name] = st
         log.info("  %s: %s", name, st)
 
-    # Raw-text slices (e.g. TCC): packed documents, every token a target. Their token budget
-    # keeps the mix weights in training-target tokens: text / chat answers = w_text / w_chat.
+    # text slices keep their weight in target tokens: budget = chat answer tokens * w / w_chat
     text_srcs = [(si, s) for si, s in enumerate(active) if s.kind == "text"]
     if text_srcs:
         from .data import build_source
@@ -348,7 +345,7 @@ def build_chat_dataset(cfg: Config, tracker=None) -> Path:
             if chat_w > 0 and chat_tok["train"] > 0:
                 tb = int(chat_tok["train"] * w / chat_w)
                 eb = max(L, int(chat_tok["eval"] * w / chat_w))
-            else:                                # text-only mix: the raw-mode token knobs
+            else:
                 tb, eb = int(cfg.data.train_tokens * w), max(L, int(cfg.data.eval_tokens * w))
             log.info("text slice %-8s %-32s weight %.2f -> train %s tok, eval %s tok (raw text)",
                      src.name, src.path, w, f"{tb:,}", f"{eb:,}")

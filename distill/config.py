@@ -121,9 +121,7 @@ class DataSource:
     filters: Dict[str, List[str]] = field(default_factory=dict)
 
     # ---- chat mode only ---- #
-    # kind: "text"     raw documents. Raw mode: the whole mix. Chat mode: a raw-text slice
-    #                  (e.g. TCC) next to the conversations; loss on every token, and its
-    #                  token budget keeps the slice's weight in answer tokens (chat_data.py)
+    # kind: "text"     raw documents (raw mode, or a raw-text slice in chat mode)
     #       "messages" a list of {role, content}; prompt = turns before the first
     #                  assistant turn, answer = that assistant turn
     #       "qa"       prompt_field -> answer_field
@@ -142,19 +140,14 @@ class DataSource:
 
 TCC_PATH = "GSMA/Telco-Common-Corpus"
 
-# The telecom 70% of the mix, split by TCC's `collection` column (values and token counts
-# from the dataset card, Dec 2026: 10.0B tokens in total). The standards and patents
-# hold the core telecom knowledge, so they get more than their natural share:
-#                                                  natural share of TCC -> share of telecom here
 TCC_GROUPS: Dict[str, Tuple[float, List[str]]] = {
-    "tcc_3gpp":    (0.28, ["3GPP-TSG"]),                       # 3GPP TDocs        3.55B  35% -> 40%
-    "tcc_patents": (0.22, ["USPTO", "EPO"]),                   # US + EU patents   2.95B  29% -> 31%
-    "tcc_ietf":    (0.14, ["IETF-RFCs", "IETF-Drafts"]),       # RFCs + drafts     0.42B   4% -> 20%
+    "tcc_3gpp":    (0.28, ["3GPP-TSG"]),
+    "tcc_patents": (0.22, ["USPTO", "EPO"]),
+    "tcc_ietf":    (0.14, ["IETF-RFCs", "IETF-Drafts"]),
     "tcc_other":   (0.06, ["IEEE-Access", "OpenAlex", "Wikipedia-Telecom", "Wikidata-Telecom",
-                           "IETF-Mail-Daily", "IETF-Proceedings"]),   # papers, wiki, IETF mail  3.12B  31% -> 9%
+                           "IETF-Mail-Daily", "IETF-Proceedings"]),
 }
 
-# Slices whose name starts with this are also reported together as one "telecom" slice in eval.
 TELECOM_GROUP_PREFIX = "tcc_"
 
 
@@ -184,7 +177,6 @@ def chat_sources(answer_source: str = "dataset") -> List[DataSource]:
     math   : GSM8K word problems, 5%
     """
     return tcc_sources() + [
-        # Alternative telecom slice: the teacher's own SFT data (RAG questions -> answers).
         DataSource("telecom_qa", "farbodtavakkoli/OTel-LLM", 0.0, kind="qa",
                    prompt_field="prompt", answer_field="completion", answer_source=answer_source,
                    data_files="OTel-LLM-Data.jsonl", enabled=False),
@@ -262,7 +254,7 @@ class DataConfig:
             if self.mode == "raw" and s.kind != "text":
                 raise ValueError(f"raw mode needs kind='text' sources; {s.name} is {s.kind!r}")
             if self.mode == "chat" and s.kind == "text":
-                continue                         # raw-text slice: no prompt, no answer
+                continue
             if self.mode == "chat":
                 if s.kind not in {"messages", "qa", "passage"}:
                     raise ValueError(f"chat mode needs kind text|messages|qa|passage; {s.name} is {s.kind!r}")

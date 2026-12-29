@@ -137,7 +137,6 @@ def evaluate(model, ds: PackedDataset, cfg: Config, slices: List[str], max_batch
             tot[k] += d[k]
         metrics[f"{prefix}/{name}_ppl"] = math.exp(min(d["ce"] / n, 50))
         tot["n"] += d["n"]
-    # all TCC slices together (tcc_3gpp, tcc_ietf, ...) as one "telecom" score
     group = [d for name, d in agg.items() if name.startswith(TELECOM_GROUP_PREFIX)]
     if group and "telecom" not in agg:
         gn = sum(d["n"] for d in group)

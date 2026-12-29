@@ -115,7 +115,7 @@ def stage_evaluate(cfg: Config, tracker=None, final_dir: Optional[str] = None,
 
     rows = []
     names = meta["slices"] + ([] if "telecom" in meta["slices"] else ["telecom"]) + ["all"]
-    for name in names:                    # "telecom" = all tcc_* slices together
+    for name in names:
         b = results.get(f"final/base/{name}_ppl")
         d = results.get(f"final/distilled/{name}_ppl")
         if b is not None and d is not None:

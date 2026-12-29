@@ -117,7 +117,7 @@ def _teacher_view(ids: np.ndarray, mask: np.ndarray, prefix: List[int], pad_id: 
     pre = np.asarray(prefix, ids.dtype)
     for r in range(B):
         m = mask[r].astype(bool)
-        starts = np.flatnonzero(m & ~np.concatenate([[True], m[:-1]]))   # never position 0
+        starts = np.flatnonzero(m & ~np.concatenate([[True], m[:-1]]))
         pi, pm, prev = [], [], 0
         for a in starts:
             pi += [ids[r, prev:a], pre]
