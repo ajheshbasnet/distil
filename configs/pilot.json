@@ -45,16 +45,98 @@
     "device_map": "single"
   },
   "data": {
+    "mode": "raw",
     "sources": [
       {
-        "name": "telecom",
+        "name": "tcc_3gpp",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.7,
+        "weight": 0.28,
         "config": null,
         "split": "train",
         "text_field": "text",
         "enabled": true,
-        "filters": {}
+        "filters": {
+          "collection": [
+            "3GPP-TSG"
+          ]
+        },
+        "kind": "text",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
+      },
+      {
+        "name": "tcc_patents",
+        "path": "GSMA/Telco-Common-Corpus",
+        "weight": 0.22,
+        "config": null,
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {
+          "collection": [
+            "USPTO",
+            "EPO"
+          ]
+        },
+        "kind": "text",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
+      },
+      {
+        "name": "tcc_ietf",
+        "path": "GSMA/Telco-Common-Corpus",
+        "weight": 0.14,
+        "config": null,
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {
+          "collection": [
+            "IETF-RFCs",
+            "IETF-Drafts"
+          ]
+        },
+        "kind": "text",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
+      },
+      {
+        "name": "tcc_other",
+        "path": "GSMA/Telco-Common-Corpus",
+        "weight": 0.06,
+        "config": null,
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {
+          "collection": [
+            "IEEE-Access",
+            "OpenAlex",
+            "Wikipedia-Telecom",
+            "Wikidata-Telecom",
+            "IETF-Mail-Daily",
+            "IETF-Proceedings"
+          ]
+        },
+        "kind": "text",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
       },
       {
         "name": "general",
@@ -64,7 +146,14 @@
         "split": "train",
         "text_field": "text",
         "enabled": true,
-        "filters": {}
+        "filters": {},
+        "kind": "text",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
       },
       {
         "name": "math",
@@ -74,9 +163,39 @@
         "split": "train",
         "text_field": "text",
         "enabled": true,
-        "filters": {}
+        "filters": {},
+        "kind": "text",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
       }
     ],
+    "chat": {
+      "thinking": "off",
+      "train_examples": 400,
+      "eval_examples": 40,
+      "max_prompt_tokens": 768,
+      "max_answer_tokens": 768,
+      "pack": true,
+      "oversample": 1.3,
+      "generation": {
+        "batch_size": 8,
+        "max_new_tokens": 512,
+        "do_sample": true,
+        "temperature": 0.7,
+        "top_p": 0.8,
+        "top_k": 20,
+        "drop_truncated": true
+      },
+      "passage_prompts": [
+        "Read the following excerpt from a telecommunications document and explain its main technical points clearly.\n\n{passage}",
+        "Summarize the following telecom text for a network engineer, keeping all key terms and numbers.\n\n{passage}",
+        "Based only on the text below, write two questions a telecom engineer might ask and answer them.\n\n{passage}"
+      ]
+    },
     "train_tokens": 500000,
     "eval_tokens": 65536,
     "max_docs_per_source": 50000,

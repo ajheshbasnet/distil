@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from torch.utils.checkpoint import checkpoint
 
-from .config import Config
+from .config import TELECOM_GROUP_PREFIX, Config
 from .losses import kd_chunk
 from .models import body_and_head, load_student, load_teacher, load_tokenizer
 from .teacher_cache import PackedDataset, _split_done, teacher_answer_prefix, teacher_topk_aligned
@@ -137,6 +137,14 @@ def evaluate(model, ds: PackedDataset, cfg: Config, slices: List[str], max_batch
             tot[k] += d[k]
         metrics[f"{prefix}/{name}_ppl"] = math.exp(min(d["ce"] / n, 50))
         tot["n"] += d["n"]
+    # all TCC slices together (tcc_3gpp, tcc_ietf, ...) as one "telecom" score
+    group = [d for name, d in agg.items() if name.startswith(TELECOM_GROUP_PREFIX)]
+    if group and "telecom" not in agg:
+        gn = sum(d["n"] for d in group)
+        if gn:
+            for k in ("kd", "ce", "agree", "acc"):
+                metrics[f"{prefix}/telecom_{k}"] = sum(d[k] for d in group) / gn
+            metrics[f"{prefix}/telecom_ppl"] = math.exp(min(metrics[f"{prefix}/telecom_ce"], 50))
     if tot["n"]:
         for k in ("kd", "ce", "agree", "acc"):
             metrics[f"{prefix}/all_{k}"] = tot[k] / tot["n"]
@@ -271,7 +279,8 @@ class Trainer:
                 else:
                     loss.backward()
                 for k in ("loss", "kd", "ce", "agree", "acc"):
-                    acc[k] += float(o[k]) / tc.grad_accum
+                    v = o[k]
+                    acc[k] += float(v.detach() if torch.is_tensor(v) else v) / tc.grad_accum
 
             if not math.isfinite(acc["loss"]):
                 skipped += 1
@@ -333,7 +342,8 @@ class Trainer:
                      self.cfg.train.eval_max_batches, teacher=self.teacher)
         m["train/step"] = self.step
         log.info("eval%s @ %d: %s", f" ({tag})" if tag else "", self.step,
-                 {k.split("/", 1)[1]: round(v, 4) for k, v in m.items() if k.startswith("eval/all")})
+                 {k.split("/", 1)[1]: round(v, 4) for k, v in m.items()
+                  if k.startswith(("eval/all", "eval/telecom_"))})
         if self.tracker is not None:
             self.tracker.log(m)
         return m

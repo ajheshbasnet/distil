@@ -5,6 +5,8 @@ Steps (all resumable, files in cfg.data_dir):
     2. generate  teacher answers where answer_source="teacher" -> answers.jsonl
     3. render    with the STUDENT's chat template; loss mask = assistant answer only
     4. pack      several conversations per sequence, never split one; pad the rest
+    5. text      raw-text slices (kind="text", e.g. TCC): documents packed as in raw mode,
+                 loss on every token, sized so the slice keeps its weight in target tokens
 
 Thinking:
     off: the student prompt ends with the template's generation prompt. For a hybrid
@@ -120,6 +122,8 @@ def collect_examples(cfg: Config, s_tok) -> List[Dict]:
     weights = cfg.data.normalized_weights()
     rows: List[Dict] = []
     for src in cfg.data.active_sources():
+        if src.kind == "text":                   # raw-text slices are built in build_chat_dataset
+            continue
         w = weights[src.name]
         n_tr = max(1, round(cc.train_examples * w))
         n_ev = round(cc.eval_examples * w)
@@ -303,10 +307,14 @@ def build_chat_dataset(cfg: Config, tracker=None) -> Path:
     if any(r["answer"] is None for r in rows):
         rows = generate_answers(cfg, rows, tracker)
 
-    slices = [s.name for s in cfg.data.active_sources()]
+    active = cfg.data.active_sources()
+    slices = [s.name for s in active]
     arrays = {"train": ([], [], []), "eval": ([], [], [])}
     per_source: Dict[str, Dict] = {}
-    for si, name in enumerate(slices):
+    for si, src in enumerate(active):
+        if src.kind == "text":
+            continue
+        name = src.name
         st = {}
         for split in ("train", "eval"):
             ex = [r for r in rows if r["source"] == name and r["split"] == split]
@@ -325,6 +333,33 @@ def build_chat_dataset(cfg: Config, tracker=None) -> Path:
                 log.warning("%s/%s: only %d of %d examples available", name, split, len(items), need)
         per_source[name] = st
         log.info("  %s: %s", name, st)
+
+    # Raw-text slices (e.g. TCC): packed documents, every token a target. Their token budget
+    # keeps the mix weights in training-target tokens: text / chat answers = w_text / w_chat.
+    text_srcs = [(si, s) for si, s in enumerate(active) if s.kind == "text"]
+    if text_srcs:
+        from .data import build_source
+        weights = cfg.data.normalized_weights()
+        chat_w = sum(weights[s.name] for s in active if s.kind != "text")
+        chat_tok = {sp: sum(per_source[s.name][f"{sp}_answer_tokens"] for s in active if s.kind != "text")
+                    for sp in ("train", "eval")}
+        for si, src in text_srcs:
+            w = weights[src.name]
+            if chat_w > 0 and chat_tok["train"] > 0:
+                tb = int(chat_tok["train"] * w / chat_w)
+                eb = max(L, int(chat_tok["eval"] * w / chat_w))
+            else:                                # text-only mix: the raw-mode token knobs
+                tb, eb = int(cfg.data.train_tokens * w), max(L, int(cfg.data.eval_tokens * w))
+            log.info("text slice %-8s %-32s weight %.2f -> train %s tok, eval %s tok (raw text)",
+                     src.name, src.path, w, f"{tb:,}", f"{eb:,}")
+            tr, ev, st = build_source(src, s_tok, cfg, tb, eb, pad_id)
+            for split, seqs in (("train", tr), ("eval", ev)):
+                ids_a, mask_a, sl_a = arrays[split]
+                ids_a += seqs
+                mask_a += [np.ones(L, np.uint8) for _ in seqs]
+                sl_a += [si] * len(seqs)
+                st[f"{split}_answer_tokens"] = len(seqs) * L
+            per_source[src.name] = st
 
     def stack(lst, dt):
         return np.stack(lst) if lst else np.zeros((0, L), dt)

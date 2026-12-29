@@ -104,6 +104,9 @@ def teacher_answer_prefix(cfg: Config) -> List[int]:
 def _teacher_view(ids: np.ndarray, mask: np.ndarray, prefix: List[int], pad_id: int):
     """Insert `prefix` before every answer (a run of mask==1) in each row.
 
+    An answer always follows its prompt, so a target run that starts at position 0 is raw
+    text (a kind="text" slice, mask all ones): it gets no prefix and is scored as plain text.
+
     Returns teacher ids [B, Lt], teacher target mask [B, Lt] (0 on inserted tokens and padding)
     and index [B, L] such that teacher position index[b, j] predicts the same next token as
     student position j.
@@ -114,7 +117,7 @@ def _teacher_view(ids: np.ndarray, mask: np.ndarray, prefix: List[int], pad_id: 
     pre = np.asarray(prefix, ids.dtype)
     for r in range(B):
         m = mask[r].astype(bool)
-        starts = np.flatnonzero(m & ~np.concatenate([[False], m[:-1]]))
+        starts = np.flatnonzero(m & ~np.concatenate([[True], m[:-1]]))   # never position 0
         pi, pm, prev = [], [], 0
         for a in starts:
             pi += [ids[r, prev:a], pre]

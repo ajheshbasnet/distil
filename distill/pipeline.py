@@ -114,16 +114,17 @@ def stage_evaluate(cfg: Config, tracker=None, final_dir: Optional[str] = None,
         results["final/teacher/all_ppl"] = math.exp(nll)
 
     rows = []
-    for name in meta["slices"] + ["all"]:
+    names = meta["slices"] + ([] if "telecom" in meta["slices"] else ["telecom"]) + ["all"]
+    for name in names:                    # "telecom" = all tcc_* slices together
         b = results.get(f"final/base/{name}_ppl")
         d = results.get(f"final/distilled/{name}_ppl")
         if b is not None and d is not None:
             rows.append([name, round(b, 3), round(d, 3), round(100 * (b - d) / b, 2),
                          round(results.get(f"final/base/{name}_agree", 0.0), 4),
                          round(results.get(f"final/distilled/{name}_agree", 0.0), 4)])
-    log.info("%-9s %10s %10s %8s %8s %8s", "slice", "base_ppl", "dist_ppl", "gain_%", "base_agr", "dist_agr")
+    log.info("%-12s %10s %10s %8s %8s %8s", "slice", "base_ppl", "dist_ppl", "gain_%", "base_agr", "dist_agr")
     for r in rows:
-        log.info("%-9s %10.3f %10.3f %8.2f %8.4f %8.4f", *r)
+        log.info("%-12s %10.3f %10.3f %8.2f %8.4f %8.4f", *r)
     if "final/teacher/all_ppl" in results:
         log.info("teacher ppl (all, eval) %.3f", results["final/teacher/all_ppl"])
 

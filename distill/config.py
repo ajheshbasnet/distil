@@ -11,7 +11,7 @@ import hashlib
 import json
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # --------------------------------------------------------------------------- #
@@ -121,7 +121,9 @@ class DataSource:
     filters: Dict[str, List[str]] = field(default_factory=dict)
 
     # ---- chat mode only ---- #
-    # kind: "text"     raw documents (raw mode)
+    # kind: "text"     raw documents. Raw mode: the whole mix. Chat mode: a raw-text slice
+    #                  (e.g. TCC) next to the conversations; loss on every token, and its
+    #                  token budget keeps the slice's weight in answer tokens (chat_data.py)
     #       "messages" a list of {role, content}; prompt = turns before the first
     #                  assistant turn, answer = that assistant turn
     #       "qa"       prompt_field -> answer_field
@@ -138,10 +140,37 @@ class DataSource:
     data_files: Optional[Any] = None
 
 
+TCC_PATH = "GSMA/Telco-Common-Corpus"
+
+# The telecom 70% of the mix, split by TCC's `collection` column (values and token counts
+# from the dataset card, Dec 2026: 10.0B tokens in total). The standards and patents
+# hold the core telecom knowledge, so they get more than their natural share:
+#                                                  natural share of TCC -> share of telecom here
+TCC_GROUPS: Dict[str, Tuple[float, List[str]]] = {
+    "tcc_3gpp":    (0.28, ["3GPP-TSG"]),                       # 3GPP TDocs        3.55B  35% -> 40%
+    "tcc_patents": (0.22, ["USPTO", "EPO"]),                   # US + EU patents   2.95B  29% -> 31%
+    "tcc_ietf":    (0.14, ["IETF-RFCs", "IETF-Drafts"]),       # RFCs + drafts     0.42B   4% -> 20%
+    "tcc_other":   (0.06, ["IEEE-Access", "OpenAlex", "Wikipedia-Telecom", "Wikidata-Telecom",
+                           "IETF-Mail-Daily", "IETF-Proceedings"]),   # papers, wiki, IETF mail  3.12B  31% -> 9%
+}
+
+# Slices whose name starts with this are also reported together as one "telecom" slice in eval.
+TELECOM_GROUP_PREFIX = "tcc_"
+
+
+def tcc_sources(groups: Optional[Dict[str, Tuple[float, List[str]]]] = None,
+                extra_filters: Optional[Dict[str, List[str]]] = None) -> List[DataSource]:
+    """One raw-text slice per TCC collection group (filter on `collection`)."""
+    out = []
+    for name, (weight, collections) in (groups or TCC_GROUPS).items():
+        out.append(DataSource(name, TCC_PATH, weight, kind="text",
+                              filters={"collection": list(collections), **(extra_filters or {})}))
+    return out
+
+
 def raw_sources() -> List[DataSource]:
     """Continued-pretraining style mix for a Base student."""
-    return [
-        DataSource("telecom", "GSMA/Telco-Common-Corpus", 0.70),
+    return tcc_sources() + [
         DataSource("general", "HuggingFaceFW/fineweb-edu", 0.20, config="sample-10BT"),
         DataSource("math", "open-web-math/open-web-math", 0.10),
     ]
@@ -150,17 +179,18 @@ def raw_sources() -> List[DataSource]:
 def chat_sources(answer_source: str = "dataset") -> List[DataSource]:
     """Instruction mix for an instruct / hybrid-thinking student.
 
-    telecom: the teacher's own SFT data (telecom RAG questions -> grounded answers)
-    general: SmolTalk magpie-ultra conversations
-    math   : GSM8K word problems
+    tcc_*  : GSMA Telco-Common-Corpus documents as raw text (KD on every token), 70%
+    general: SmolTalk magpie-ultra conversations, 25%
+    math   : GSM8K word problems, 5%
     """
-    return [
-        DataSource("telecom", "farbodtavakkoli/OTel-LLM", 0.70, kind="qa",
+    return tcc_sources() + [
+        # Alternative telecom slice: the teacher's own SFT data (RAG questions -> answers).
+        DataSource("telecom_qa", "farbodtavakkoli/OTel-LLM", 0.0, kind="qa",
                    prompt_field="prompt", answer_field="completion", answer_source=answer_source,
-                   data_files="OTel-LLM-Data.jsonl"),
-        DataSource("general", "HuggingFaceTB/smoltalk", 0.20, config="smol-magpie-ultra",
+                   data_files="OTel-LLM-Data.jsonl", enabled=False),
+        DataSource("general", "HuggingFaceTB/smoltalk", 0.25, config="smol-magpie-ultra",
                    kind="messages", answer_source=answer_source),
-        DataSource("math", "openai/gsm8k", 0.10, config="main", kind="qa",
+        DataSource("math", "openai/gsm8k", 0.05, config="main", kind="qa",
                    prompt_field="question", answer_field="answer", answer_source=answer_source),
         # Optional: TCC documents turned into instructions, answered by the teacher.
         DataSource("telecom_docs", "GSMA/Telco-Common-Corpus", 0.0, kind="passage",
@@ -231,9 +261,11 @@ class DataConfig:
         for s in self.active_sources():
             if self.mode == "raw" and s.kind != "text":
                 raise ValueError(f"raw mode needs kind='text' sources; {s.name} is {s.kind!r}")
+            if self.mode == "chat" and s.kind == "text":
+                continue                         # raw-text slice: no prompt, no answer
             if self.mode == "chat":
                 if s.kind not in {"messages", "qa", "passage"}:
-                    raise ValueError(f"chat mode needs kind messages|qa|passage; {s.name} is {s.kind!r}")
+                    raise ValueError(f"chat mode needs kind text|messages|qa|passage; {s.name} is {s.kind!r}")
                 if s.answer_source not in {"dataset", "teacher"}:
                     raise ValueError(f"{s.name}: answer_source must be dataset|teacher")
                 if s.kind == "passage" and s.answer_source != "teacher":
@@ -243,7 +275,8 @@ class DataConfig:
                                      "(datasets have no reasoning traces)")
 
     def needs_teacher_answers(self) -> bool:
-        return self.mode == "chat" and any(s.answer_source == "teacher" for s in self.active_sources())
+        return self.mode == "chat" and any(s.answer_source == "teacher" and s.kind != "text"
+                                           for s in self.active_sources())
 
     def active_sources(self) -> List[DataSource]:
         srcs = [s for s in self.sources if s.enabled and s.weight > 0]
