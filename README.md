@@ -30,8 +30,8 @@ Contents: [Quick start](#quick-start) · [Models](#models) · [Data](#data) ·
 1. Open `distill.ipynb` in Colab (`REPO_URL` already points to this repo) and choose a GPU runtime.
 2. Nothing to set up: all models and datasets are public, and wandb logging is on by default
    (key in `distill/keys.py`). Graphs appear in the wandb project `otel-distill`.
-3. Set the size in the first knob: `DATA_FRACTION = 0.0001` is a dry run (24 train / 8 eval
-   telecom Q&A pairs); `1.0` is the full run (52,000 pairs).
+3. The size is the first knob. The default `DATA_FRACTION = 0.02` is a pilot (1,040 train / 104
+   eval telecom Q&A pairs); `0.0001` is a quick dry run (24 / 8); `1.0` is the full run (52,000).
 4. **Runtime → Run all.** Nothing else to change. This writes the Q&A, caches the teacher,
    trains, and evaluates distilled vs base. Each stage resumes after a disconnect: run all again
    and finished work is skipped.
@@ -218,18 +218,18 @@ The trade-off: non-telecom skills (general chat, math) aren't protected and may 
 
 **Size and cost:**
 
-| | Dry run (`DATA_FRACTION` 0.0001) | `DATA_FRACTION` 0.1 | `DATA_FRACTION` 1.0 |
-|---|---|---|---|
-| Q&A pairs train / eval | 24 / 8 | 5,200 / 520 | 52,000 / 2,000 |
-| Passages the teacher reads (×1.5) | ~50 | ~8.6k | ~81k |
-| Teacher-generated tokens (~150 per pair) | ~7k | ~1.3M | ~12M |
-| Trained tokens (answers) | ~3k | ~0.6M | ~6M |
-| Teacher cache (all positions, `TOP_K` 64) | < 10 MB | ~0.4 GB | ~4 GB |
+| | Dry run (0.0001) | Pilot (0.02, default) | 0.1 | 1.0 |
+|---|---|---|---|---|
+| Q&A pairs train / eval | 24 / 8 | 1,040 / 104 | 5,200 / 520 | 52,000 / 2,000 |
+| Passages the teacher reads (×1.5) | ~50 | ~1.7k | ~8.6k | ~81k |
+| Teacher-generated tokens (~150 per pair) | ~7k | ~0.26M | ~1.3M | ~12M |
+| Trained tokens (answers) | ~3k | ~0.12M | ~0.6M | ~6M |
+| Teacher cache (all positions, `TOP_K` 64) | < 10 MB | ~80 MB | ~0.4 GB | ~4 GB |
 
 Generation is the slow part: the teacher writes text instead of only reading it, with
 Hugging Face `generate` (no vLLM). The log prints `new tok/s`; expect roughly 100–500 tok/s on
 an A100 at batch 8 (bnb4 is the slower end). So `DATA_FRACTION = 1.0` takes about 7–33 h of
-generation on one A100, and 0.1 takes about 1–4 h. The teacher cache and training afterwards are
+generation on one A100, 0.1 about 1–4 h, and the 0.02 pilot about 15–45 min (longer on an L4). The teacher cache and training afterwards are
 small (a few hours at 1.0). On a T4 keep the dry-run size.
 
 ---
@@ -264,7 +264,7 @@ for `agree` and `kd`.
 
 | | Dry run (now) | Full run (later) |
 |---|---|---|
-| `DATA_FRACTION` | 0.0001 (24 Q&A pairs) | 0.1 first (5,200 pairs), then up to 1.0 (52,000) |
+| `DATA_FRACTION` | 0.02 (1,040 Q&A pairs; 0.0001 = 24 for a quick check) | 0.1 first (5,200 pairs), then up to 1.0 (52,000) |
 | `QUANT_METHOD` | `bnb4`, LoRA | `none`, full weights or LoRA |
 | GPU | any Colab GPU (T4 works, in fp32) | A100 / H100 |
 | Goal | every stage runs without errors | a good telecom model |
@@ -284,7 +284,7 @@ All knobs are in the notebook's **Knobs** cell. The main ones:
 
 | Knob | Default | Effect |
 |---|---|---|
-| `DATA_FRACTION` | 0.0001 | how much data; the main size and cost knob |
+| `DATA_FRACTION` | 0.02 | how much data; the main size and cost knob |
 | `STUDENT` | `"instruct"` | `instruct` / `hybrid` (see [Models](#models)) |
 | `QUANT_METHOD` | `"bnb4"` | `bnb4` / `bnb8` / `none` |
 | `FULL_EXAMPLES` | 52,000 | Q&A pairs at `DATA_FRACTION = 1.0` |

@@ -47,7 +47,7 @@ the 4B model (the **student**).
 
 ## Dry run and full run
 - **Dry run, now (pilot):** a 4-bit teacher, a 4-bit student trained through LoRA adapters
-  (QLoRA), 24 Q&A pairs (`DATA_FRACTION = 0.0001`), on one cheap GPU (Colab, Kaggle or local). The goal is **to prove
+  (QLoRA), 1,040 Q&A pairs (`DATA_FRACTION = 0.02`), on one Colab GPU (Colab, Kaggle or local). The goal is **to prove
   every stage runs end to end**, not to get a good model.
 - **Full run, later (rented A100/H100):** the same code with bf16 everywhere, full-weight
   training (no LoRA) and much more data (`DATA_FRACTION` 0.1, then up to 1.0 = 52,000 Q&A pairs, mostly teacher generation time). Only the knobs change.
