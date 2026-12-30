@@ -1,8 +1,8 @@
-"""Phase 2 data: telecom Q&A written by the teacher from TCC passages (kind="synth").
+"""Q&A training data: telecom Q&A written by the teacher from TCC passages (kind="synth").
 
 Steps (resumable, files in cfg.data_dir):
     1. passages   stream documents, cut one window per document     -> synth_passages.jsonl
-    2. generate   the teacher reads each passage, writes N Q&A pairs -> synth_raw.jsonl
+    2. generate   the teacher reads each passage, writes N Q&A pairs (default 1) -> synth_raw.jsonl
     3. parse      split into pairs, drop pairs that lean on the passage ("the text says ...")
 
 The student never sees the passage: each pair becomes a plain conversation
@@ -18,7 +18,7 @@ import re
 import time
 from typing import Dict, List
 
-from .config import Config, DataSource
+from .config import Config, DataSource, synth_prompt_parts
 from .utils import free_memory, log
 
 _PAIR_RE = re.compile(r"Q(\d+)\s*[:.]\s*(.*?)\s*A\1\s*[:.]\s*(.*?)(?=\s*Q\d+\s*[:.]|\Z)", re.S)
@@ -27,7 +27,7 @@ _LEANS_ON_PASSAGE = re.compile(
     r"|\baccording to the (excerpt|text|passage|document)\b|\bthe author\b", re.I)
 
 
-def parse_pairs(text: str, truncated: bool = False) -> List[Dict[str, str]]:
+def parse_pairs(text: str, truncated: bool = False, limit: int = 0) -> List[Dict[str, str]]:
     text = text.replace("**", "").rstrip()
     if text.strip().upper().startswith("NONE"):
         return []
@@ -45,6 +45,8 @@ def parse_pairs(text: str, truncated: bool = False) -> List[Dict[str, str]]:
             continue
         seen.add(q.lower())
         out.append({"question": q, "answer": a})
+        if limit and len(out) >= limit:
+            break
     return out
 
 
@@ -117,8 +119,9 @@ def _generate(cfg: Config, passages: List[Dict], tracker=None) -> Dict[str, Dict
     t_tok = load_tokenizer(*teacher_source(cfg))
     t_tok.padding_side = "left"
     teacher = load_teacher(cfg)
+    parts = synth_prompt_parts(sc.qa_per_passage)
     prompts = {p["pid"]: render_prompt(t_tok, [{"role": "user", "content": sc.prompt.format(
-        collection=p["collection"], identifier=p["identifier"], passage=p["passage"], n=sc.qa_per_passage)}],
+        collection=p["collection"], identifier=p["identifier"], passage=p["passage"], **parts)}],
         thinking=False) for p in pending}
     pending.sort(key=lambda p: len(prompts[p["pid"]]))
     t0, n_new, n_pairs = time.time(), 0, 0
@@ -129,7 +132,7 @@ def _generate(cfg: Config, passages: List[Dict], tracker=None) -> Dict[str, Dict
                                    True, sc.temperature, sc.top_p, sc.top_k)
             for p, (ids, truncated) in zip(batch, new):
                 text = _THINK_RE.sub("", t_tok.decode(ids, skip_special_tokens=False)).strip()
-                pairs = parse_pairs(text, truncated)
+                pairs = parse_pairs(text, truncated, sc.qa_per_passage)
                 rec = {"pid": p["pid"], "text": text, "pairs": pairs, "truncated": truncated}
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 done[p["pid"]] = rec

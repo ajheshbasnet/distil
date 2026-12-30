@@ -90,7 +90,7 @@ class ModelConfig:
     teacher_local_dir: Optional[str] = None
     teacher_revision: Optional[str] = None
     student_revision: Optional[str] = None
-    # Start training from an earlier run's final adapter / weights (phase 2 starts from phase 1).
+    # Start training from an earlier run's final adapter / weights.
     init_from: Optional[str] = None
 
     teacher_quant: QuantConfig = field(default_factory=lambda: QuantConfig(method="bnb4", bits=4))
@@ -157,13 +157,13 @@ TCC_GROUPS: Dict[str, Tuple[float, List[str]]] = {
 }
 TCC_FILTERS: Dict[str, List[str]] = {"language": ["English"]}
 TCC_MIN_VALUES: Dict[str, float] = {"token_count": 150}
-TCC_DOC_TOKENS: Dict[str, int] = {"tcc_patents": 2048}
+TCC_DOC_TOKENS: Dict[str, int] = {"tcc_patents": 2048, "tcc_qa_patents": 2048}
 
 SYNTH_GROUPS: Dict[str, Tuple[float, List[str]]] = {
-    "tcc_qa_3gpp":    (0.45, ["3GPP-TSG"]),
-    "tcc_qa_ietf":    (0.25, ["IETF-RFCs", "IETF-Drafts"]),
-    "tcc_qa_patents": (0.08, ["USPTO", "EPO"]),
-    "tcc_qa_other":   (0.07, ["IEEE-Access", "OpenAlex", "Wikipedia-Telecom", "IETF-Proceedings"]),
+    "tcc_qa_3gpp":    (0.50, ["3GPP-TSG"]),
+    "tcc_qa_ietf":    (0.28, ["IETF-RFCs", "IETF-Drafts"]),
+    "tcc_qa_patents": (0.10, ["USPTO", "EPO"]),
+    "tcc_qa_other":   (0.12, ["IEEE-Access", "OpenAlex", "Wikipedia-Telecom", "IETF-Proceedings"]),
 }
 
 TELECOM_GROUP_PREFIX = "tcc_"
@@ -182,21 +182,14 @@ def tcc_sources(groups: Optional[Dict[str, Tuple[float, List[str]]]] = None,
 
 
 def raw_sources() -> List[DataSource]:
-    """Phase 1, raw mode (Base student): TCC documents only."""
+    """Raw mode (Base student): TCC documents only."""
     return tcc_sources()
 
 
 def chat_sources() -> List[DataSource]:
-    """Phase 1, chat mode (instruct / hybrid student): TCC documents only, as raw text
-    (KD on every token). Sized by data.train_tokens."""
-    return tcc_sources()
-
-
-def phase2_sources() -> List[DataSource]:
-    """Phase 2 (answering): teacher-written telecom Q&A from TCC passages, plus a little raw
-    TCC so phase-1 knowledge is kept. Telecom only."""
-    replay = {"tcc_3gpp": (0.08, TCC_GROUPS["tcc_3gpp"][1]), "tcc_ietf": (0.07, TCC_GROUPS["tcc_ietf"][1])}
-    return tcc_sources(SYNTH_GROUPS, kind="synth") + tcc_sources(replay)
+    """Chat mode (instruct / hybrid student): telecom Q&A written by the teacher from TCC
+    passages (one pair per passage), loss on the answers. Sized by data.chat.train_examples."""
+    return tcc_sources(SYNTH_GROUPS, kind="synth")
 
 
 _default_sources = raw_sources
@@ -222,29 +215,32 @@ Below is an excerpt from a telecommunications document ({collection}, {identifie
 {passage}
 </excerpt>
 
-Write {n} question-answer pairs about the technical knowledge in this excerpt.
+Write {n_text} about the most important technical knowledge in this excerpt.
 Rules:
-- Each question must make sense on its own, without the excerpt: name the protocol, specification, procedure, network entity or parameter it is about. Never write "the excerpt", "the text", "this document", "the passage" or "the author".
-- Each answer must be correct according to the excerpt, complete, and 1 to 5 sentences long. Explain, do not just quote.
+- The question must make sense on its own, without the excerpt: name the protocol, specification, procedure, network entity or parameter it is about. Never write "the excerpt", "the text", "this document", "the passage" or "the author".
+- The answer must be correct according to the excerpt, complete, and 1 to 5 sentences long. Explain, do not just quote.
 - Ask about technical facts: procedures, message flows, parameters, values, definitions, reasons. Skip references, meeting logistics, change-request bookkeeping and legal text.
 - If the excerpt has no technical content, write only: NONE
 
 Format exactly:
-Q1: ...
-A1: ...
-Q2: ...
-A2: ..."""
+{format}"""
+
+
+def synth_prompt_parts(n: int) -> Dict[str, str]:
+    n_text = "one question-answer pair" if n == 1 else f"{n} question-answer pairs"
+    fmt = "\n".join(f"Q{i}: ...\nA{i}: ..." for i in range(1, n + 1))
+    return {"n_text": n_text, "format": fmt, "n": str(n)}
 
 
 @dataclass
 class SynthSettings:
     """Teacher-written Q&A from document passages (kind="synth")."""
-    qa_per_passage: int = 3
+    qa_per_passage: int = 1
     passage_tokens: int = 700            # window of the document shown to the teacher
     min_passage_tokens: int = 150
     oversample: float = 1.5              # extra passages to cover NONE / rejected pairs
     batch_size: int = 8
-    max_new_tokens: int = 768
+    max_new_tokens: int = 320
     temperature: float = 0.7
     top_p: float = 0.8
     top_k: int = 20

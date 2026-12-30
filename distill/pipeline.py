@@ -4,7 +4,7 @@
     quantize_teacher-> optional: save the quantized teacher (~9-10 GB for 4 bit)
     check_tokenizers-> teacher and student tokenize identically
     build_data      -> stream a sample of the mix, pack, hold out eval docs
-                       (phase 2: the teacher first writes telecom Q&A from TCC passages)
+                       (chat students: the teacher first writes telecom Q&A from TCC passages)
     teacher_cache   -> teacher top-k log-probs for every position, on disk
     train           -> KD + CE on the student (QLoRA in the pilot)
     evaluate        -> base student vs distilled student (and teacher ppl from the cache)
@@ -19,7 +19,7 @@ from typing import Dict, List, Optional
 import torch
 
 from .config import Config
-from .utils import free_memory, load_json, log, save_json, set_seed
+from .utils import free_memory, log, save_json, set_seed
 
 STAGES = ["shrink_teacher", "quantize_teacher", "check_tokenizers", "build_data",
           "teacher_cache", "train", "evaluate", "benchmark", "generate"]
@@ -108,13 +108,6 @@ def stage_evaluate(cfg: Config, tracker=None, final_dir: Optional[str] = None,
     del model
     free_memory()
 
-    tprog = load_json(cfg.cache_dir / "eval_progress.json")
-    if tprog and tprog.get("n_tok"):
-        import math
-        nll = tprog["nll_sum"] / tprog["n_tok"]
-        results["final/teacher/all_ce"] = nll
-        results["final/teacher/all_ppl"] = math.exp(nll)
-
     rows = []
     names = meta["slices"] + ([] if "telecom" in meta["slices"] else ["telecom"]) + ["all"]
     for name in names:
@@ -127,8 +120,6 @@ def stage_evaluate(cfg: Config, tracker=None, final_dir: Optional[str] = None,
     log.info("%-12s %10s %10s %8s %8s %8s", "slice", "base_ppl", "dist_ppl", "gain_%", "base_agr", "dist_agr")
     for r in rows:
         log.info("%-12s %10.3f %10.3f %8.2f %8.4f %8.4f", *r)
-    if "final/teacher/all_ppl" in results:
-        log.info("teacher ppl (all, eval) %.3f", results["final/teacher/all_ppl"])
 
     save_json(results, cfg.run_dir / "eval_results.json")
     if tracker is not None:

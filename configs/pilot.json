@@ -5,7 +5,7 @@
   "overwrite": false,
   "model": {
     "teacher_id": "farbodtavakkoli/OTel-LLM-14B-IT",
-    "student_id": "Qwen/Qwen3-4B-Base",
+    "student_id": "Qwen/Qwen3-4B-Instruct-2507",
     "teacher_local_dir": null,
     "teacher_revision": null,
     "student_revision": null,
@@ -46,12 +46,12 @@
     "device_map": "single"
   },
   "data": {
-    "mode": "raw",
+    "mode": "chat",
     "sources": [
       {
-        "name": "tcc_3gpp",
+        "name": "tcc_qa_3gpp",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.54,
+        "weight": 0.5,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -68,7 +68,7 @@
           "token_count": 150
         },
         "max_doc_tokens": null,
-        "kind": "text",
+        "kind": "synth",
         "prompt_field": "prompt",
         "answer_field": "completion",
         "messages_field": "messages",
@@ -77,38 +77,9 @@
         "data_files": null
       },
       {
-        "name": "tcc_patents",
+        "name": "tcc_qa_ietf",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.17,
-        "config": null,
-        "split": "train",
-        "text_field": "text",
-        "enabled": true,
-        "filters": {
-          "collection": [
-            "USPTO",
-            "EPO"
-          ],
-          "language": [
-            "English"
-          ]
-        },
-        "min_values": {
-          "token_count": 150
-        },
-        "max_doc_tokens": 2048,
-        "kind": "text",
-        "prompt_field": "prompt",
-        "answer_field": "completion",
-        "messages_field": "messages",
-        "answer_source": "dataset",
-        "system_prompt": null,
-        "data_files": null
-      },
-      {
-        "name": "tcc_ietf",
-        "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.2,
+        "weight": 0.28,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -126,7 +97,7 @@
           "token_count": 150
         },
         "max_doc_tokens": null,
-        "kind": "text",
+        "kind": "synth",
         "prompt_field": "prompt",
         "answer_field": "completion",
         "messages_field": "messages",
@@ -135,9 +106,38 @@
         "data_files": null
       },
       {
-        "name": "tcc_other",
+        "name": "tcc_qa_patents",
         "path": "GSMA/Telco-Common-Corpus",
-        "weight": 0.09,
+        "weight": 0.1,
+        "config": null,
+        "split": "train",
+        "text_field": "text",
+        "enabled": true,
+        "filters": {
+          "collection": [
+            "USPTO",
+            "EPO"
+          ],
+          "language": [
+            "English"
+          ]
+        },
+        "min_values": {
+          "token_count": 150
+        },
+        "max_doc_tokens": 2048,
+        "kind": "synth",
+        "prompt_field": "prompt",
+        "answer_field": "completion",
+        "messages_field": "messages",
+        "answer_source": "dataset",
+        "system_prompt": null,
+        "data_files": null
+      },
+      {
+        "name": "tcc_qa_other",
+        "path": "GSMA/Telco-Common-Corpus",
+        "weight": 0.12,
         "config": null,
         "split": "train",
         "text_field": "text",
@@ -147,8 +147,6 @@
             "IEEE-Access",
             "OpenAlex",
             "Wikipedia-Telecom",
-            "Wikidata-Telecom",
-            "IETF-Mail-Daily",
             "IETF-Proceedings"
           ],
           "language": [
@@ -159,7 +157,7 @@
           "token_count": 150
         },
         "max_doc_tokens": null,
-        "kind": "text",
+        "kind": "synth",
         "prompt_field": "prompt",
         "answer_field": "completion",
         "messages_field": "messages",
@@ -186,16 +184,16 @@
         "drop_truncated": true
       },
       "synth": {
-        "qa_per_passage": 3,
+        "qa_per_passage": 1,
         "passage_tokens": 700,
         "min_passage_tokens": 150,
         "oversample": 1.5,
         "batch_size": 8,
-        "max_new_tokens": 768,
+        "max_new_tokens": 320,
         "temperature": 0.7,
         "top_p": 0.8,
         "top_k": 20,
-        "prompt": "You are building a question-answer training set for telecom engineers.\n\nBelow is an excerpt from a telecommunications document ({collection}, {identifier}).\n\n<excerpt>\n{passage}\n</excerpt>\n\nWrite {n} question-answer pairs about the technical knowledge in this excerpt.\nRules:\n- Each question must make sense on its own, without the excerpt: name the protocol, specification, procedure, network entity or parameter it is about. Never write \"the excerpt\", \"the text\", \"this document\", \"the passage\" or \"the author\".\n- Each answer must be correct according to the excerpt, complete, and 1 to 5 sentences long. Explain, do not just quote.\n- Ask about technical facts: procedures, message flows, parameters, values, definitions, reasons. Skip references, meeting logistics, change-request bookkeeping and legal text.\n- If the excerpt has no technical content, write only: NONE\n\nFormat exactly:\nQ1: ...\nA1: ...\nQ2: ...\nA2: ..."
+        "prompt": "You are building a question-answer training set for telecom engineers.\n\nBelow is an excerpt from a telecommunications document ({collection}, {identifier}).\n\n<excerpt>\n{passage}\n</excerpt>\n\nWrite {n_text} about the most important technical knowledge in this excerpt.\nRules:\n- The question must make sense on its own, without the excerpt: name the protocol, specification, procedure, network entity or parameter it is about. Never write \"the excerpt\", \"the text\", \"this document\", \"the passage\" or \"the author\".\n- The answer must be correct according to the excerpt, complete, and 1 to 5 sentences long. Explain, do not just quote.\n- Ask about technical facts: procedures, message flows, parameters, values, definitions, reasons. Skip references, meeting logistics, change-request bookkeeping and legal text.\n- If the excerpt has no technical content, write only: NONE\n\nFormat exactly:\n{format}"
       },
       "passage_prompts": [
         "Read the following excerpt from a telecommunications document and explain its main technical points clearly.\n\n{passage}",
